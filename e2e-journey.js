@@ -45,6 +45,9 @@ function log(name, pass, detail) {
     let mothUp = false;
     for (let t = 0; t < 30 && !mothUp; t++) {
       mothUp = await page.evaluate(() => {
+        // the previous round's moth lingers until its quiz closes, then is
+        // removed — a moth seen while a quiz is still set is about to vanish
+        if (window.WARREN_DEBUG.getQuiz()) return false;
         if (document.querySelector('.moth')) return true;
         if (window.WARREN_DEBUG.getState().activeProposal) window.WARREN_DEBUG.resolve('compost');
         window.WARREN_DEBUG.spawnMoth();
@@ -53,7 +56,7 @@ function log(name, pass, detail) {
       if (!mothUp) await page.waitForTimeout(700);
     }
     if (!mothUp) { log('J1_quiz_round_' + round, false, 'the moth never appeared'); break; }
-    await page.waitForTimeout(500);
+    await page.waitForTimeout(200);
     await page.tap('.moth', { force: true });      // TAP the moth (it never stops fluttering — force skips Playwright's stability wait)
     await page.waitForTimeout(400);
     const correct = await page.evaluate(() => window.WARREN_DEBUG.getQuiz().correct);
