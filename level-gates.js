@@ -7,14 +7,15 @@ function log(n, p, d) { results[n] = p; console.log((p ? 'PASS ' : 'FAIL ') + n 
   await page.goto('file:///home/user/goblin-warren/index.html');
   await page.waitForTimeout(1200);
 
-  // L1: four levels, each with exactly 3 mini-games, all ids resolve to defs
+  // L1: nine levels (the game grew from 4 to 9 worlds after this gate was first
+  // written), each with at least 3 mini-games, all ids resolve to defs
   const lv = await page.evaluate(() => {
     const L = window.WARREN_DEBUG.getLevels();
-    const defs = ['mask','gerald','repair','stackhats','nomush','zolrain','ingredients','memory','feed','bubblepop','inflation','bell'];
-    const ok = L.length === 4 && L.every(x => x.mgs.length === 3 && x.mgs.every(id => defs.includes(id)));
+    const defs = ['mask','gerald','repair','stackhats','nomush','zolrain','ingredients','memory','feed','bubblepop','inflation','bell','toneweave','staring'];
+    const ok = L.length === 9 && L.every(x => x.mgs.length >= 3 && x.mgs.every(id => defs.includes(id)));
     return { n: L.length, names: L.map(x => x.name), ok };
   });
-  log('LV1_four_levels_three_each', lv.ok, JSON.stringify(lv.names));
+  log('LV1_nine_levels_three_plus_each', lv.ok, JSON.stringify(lv.names));
 
   // L2: level 2 uses the glade background image
   const bg = await page.evaluate(() => {
