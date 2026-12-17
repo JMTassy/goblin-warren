@@ -20,10 +20,39 @@ function log(name, pass, detail) {
   page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
   await page.goto(URL);
   await page.waitForTimeout(2000);
+  // The journey below starts in the graduated Warren. Since the crib prologue
+  // was added, a fresh save opens in the crib (no moth quiz, no wallet), so a
+  // clean save is graduated first — a second debug assist, same as the other gates.
+  await page.evaluate(() => window.WARREN_DEBUG.wipe());
+  await page.reload();
+  await page.waitForTimeout(1300);
+  await page.evaluate(() => window.WARREN_DEBUG.skipPrologue());
+  await page.waitForTimeout(600);
 
-  // Earn 30 ZOL with three real quiz rounds
-  for (let round = 1; round <= 3; round++) {
-    await page.evaluate(() => window.WARREN_DEBUG.spawnMoth());
+  // Earn 30 ZOL with real quiz rounds. The moth now also asks questions that
+  // have NO right answer (correct === null — the ethics ones); any answer is a
+  // lawful tap there, and rewards vary, so play until the purse reaches 30
+  // (at most 8 rounds) instead of assuming three fixed 10-ZOL rounds.
+  let roundsPlayed = 0;
+  for (let round = 1; round <= 8; round++) {
+    const purse = await page.evaluate(() => window.WARREN_DEBUG.getState().learning.zolBalance);
+    if (purse >= 30) break;
+    roundsPlayed = round;
+    // spawnMoth politely refuses while a quiz is still closing or a goblin
+    // proposal is open (the ambient Warren raises those on its own). Wait for
+    // the quiz to close; decline an open proposal the way a thumb would be
+    // free to; then ask for the moth again.
+    let mothUp = false;
+    for (let t = 0; t < 30 && !mothUp; t++) {
+      mothUp = await page.evaluate(() => {
+        if (document.querySelector('.moth')) return true;
+        if (window.WARREN_DEBUG.getState().activeProposal) window.WARREN_DEBUG.resolve('compost');
+        window.WARREN_DEBUG.spawnMoth();
+        return !!document.querySelector('.moth');
+      });
+      if (!mothUp) await page.waitForTimeout(700);
+    }
+    if (!mothUp) { log('J1_quiz_round_' + round, false, 'the moth never appeared'); break; }
     await page.waitForTimeout(500);
     await page.tap('.moth', { force: true });      // TAP the moth (it never stops fluttering — force skips Playwright's stability wait)
     await page.waitForTimeout(400);
@@ -31,13 +60,17 @@ function log(name, pass, detail) {
     const btns = await page.$$('#quiz-buttons .qbtn');
     let tapped = false;
     for (const b of btns) {
-      if ((await b.textContent()) === correct) { await b.tap(); tapped = true; break; }
+      if (correct === null || (await b.textContent()) === correct) { await b.tap(); tapped = true; break; }
     }
-    if (!tapped) { log('J1_quiz_round_' + round, false, 'correct option button not found'); break; }
+    if (!tapped) {
+      const seen = await Promise.all(btns.map(b => b.textContent()));
+      log('J1_quiz_round_' + round, false, 'correct option button not found — correct=' + JSON.stringify(correct) + ' buttons=' + JSON.stringify(seen));
+      break;
+    }
     await page.waitForTimeout(3000);               // result + cooldown
   }
   const zol = await page.evaluate(() => window.WARREN_DEBUG.getState().learning.zolBalance);
-  log('J1_three_quizzes_30_zol', zol >= 30, `zolBalance=${zol}`);
+  log('J1_quizzes_earn_30_zol', zol >= 30, `zolBalance=${zol} after ${roundsPlayed} rounds`);
 
   // Wallet shows the balance and opens the shop by TAP
   const walletText = await page.textContent('#zol-wallet');
