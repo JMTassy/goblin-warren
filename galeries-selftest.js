@@ -10,7 +10,7 @@ const html = fs.readFileSync(path.join(__dirname, process.argv[2] || "galeries.h
 const m = html.match(/\/\* ===== ARCADE-LOGIC-BEGIN[\s\S]*?\*\/([\s\S]*?)\/\* ===== ARCADE-LOGIC-END/);
 if (!m) { console.log("FAIL: logic markers not found"); process.exit(1); }
 const code = m[1];
-(0, eval)(code + "\n;globalThis.G={MAP,W,H,open,distFrom,makeGame,setDir,tick,moleSpeed,GOBLIN_SPEED,MOLE_MAX,SECOND_MOLE_AT,SLEEP_SECONDS,DIG_SECONDS,SHROOMS_ON_BOARD};");
+(0, eval)(code + "\n;globalThis.G={MAP,W,H,open,distFrom,makeGame,setDir,tick,moleSpeed,GOBLIN_SPEED,MOLE_MAX,SECOND_MOLE_AT,SLEEP_SECONDS,DIG_SECONDS,SHROOMS_ON_BOARD,autoSteer:(typeof autoSteer==='function'?autoSteer:null)};");
 const G = globalThis.G;
 /* where a run starts and how many moles it starts with are read from a fresh game, so both files fit */
 const FRESH = G.makeGame(1), SX = FRESH.g.x, SY = FRESH.g.y, MOLES0 = FRESH.moles.length;
@@ -36,7 +36,8 @@ check("G1_rules_are_pure", !/Math\.random|Date\.|document\.|window\.|localStorag
 /* a careful scripted player: go for a mushroom no mole is guarding, and never step next to an awake mole */
 function bot(S) {
   const NB = [[1, 0], [-1, 0], [0, 1], [0, -1]];
-  const d = G.distFrom(S.g.x, S.g.y);
+  const ox = S.g.x + S.g.dx, oy = S.g.y + S.g.dy;      /* it thinks from the tile it is running into */
+  const d = G.distFrom(ox, oy);
   const awake = S.sleep > 0 ? [] : S.moles.filter(m => m.dig <= 0);
   const dm = awake.map(m => G.distFrom(m.x + m.dx, m.y + m.dy));
   /* nearest mushroom it can reach before any mole does; if none, simply the nearest */
@@ -50,7 +51,7 @@ function bot(S) {
   const dt = t ? G.distFrom(t.x, t.y) : null;
   let best = null, bestScore = -1e9;
   for (const k of NB) {
-    const nx = S.g.x + k[0], ny = S.g.y + k[1];
+    const nx = ox + k[0], ny = oy + k[1];
     if (!G.open(nx, ny)) continue;
     let danger = 99; for (const q of dm) danger = Math.min(danger, q[ny * G.W + nx]);
     const score = (danger < 5 ? danger * 100 - 1000 : 0) - (dt ? dt[ny * G.W + nx] : 0);
@@ -123,6 +124,26 @@ function play(seed, seconds, useBot) {
   scores.sort((a, b) => a - b);
   const med = scores[20], caught = scores.length;
   check("G9_a_careful_player_scores_and_ends", med >= 5 && scores[39] >= 10, "median " + med + " mushrooms over " + caught + " runs (min " + scores[0] + ", max " + scores[39] + ")");
+})();
+
+/* G10 (only where the file lets the goblin play alone): its own head is in the pure rules, replays the same,
+   always names the mushroom it wants, scores without any hand, never dithers for long, and gets caught —
+   so it is worth watching and worth lending a hand */
+if (G.autoSteer) (function () {
+  function solo(seed) {
+    const S = G.makeGame(seed); let named = 0, n = 0, last = 0, ls = 0, dry = 0;
+    for (let i = 0; i < 180 * 120 && !S.over; i++) {
+      const t = G.autoSteer(S); n++; if (t && S.shrooms.indexOf(t) >= 0) named++;
+      G.tick(S, DT);
+      if (S.score !== ls) { dry = Math.max(dry, S.t - last); last = S.t; ls = S.score; }
+    }
+    return { S, named, n, dry: Math.max(dry, S.t - last) };
+  }
+  const a = solo(42), b = solo(42), scores = []; let caught = 0, dry = 0;
+  for (let seed = 1; seed <= 40; seed++) { const r = solo(seed); scores.push(r.S.score); if (r.S.over) caught++; dry = Math.max(dry, r.dry); }
+  scores.sort((x, y) => x - y);
+  check("G10_goblin_plays_alone", a.S.score === b.S.score && a.S.t === b.S.t && a.named === a.n && scores[20] >= 3 && dry < 60 && caught > 0,
+    "replays the same; always names a mushroom; median " + scores[20] + " alone (max " + scores[39] + "); longest wait for a mushroom " + dry.toFixed(0) + " s; caught in " + caught + " of 40 runs");
 })();
 
 console.log("\ngaleries selftest: " + pass + " passed, " + fail + " failed");

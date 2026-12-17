@@ -15,6 +15,9 @@
   Math.random, no Phaser — galeries-selftest.js extracts that zone and runs it under
   Node (node galeries-selftest.js terrier.html). Phaser only draws.
 
+  WATCH MODE (added the same day, operator's "go"): the goblin can play alone (autoSteer,
+  in the rules zone) and the player takes the reins — and hands them back — at any moment.
+
   One network need: Phaser 4.3.0 (MIT licence) from the jsDelivr CDN, loaded at run time.
 -->
 <html lang="fr">
@@ -43,7 +46,12 @@
   #veil .go { margin-top: 6px; font-size: 20px; padding: 12px 22px; border: 3px solid var(--gold); background: var(--moss);
     color: #fff; font-family: inherit; font-weight: bold; }
   #veil .go[disabled] { opacity: .4; }
+  #veil .go.alt { background: var(--slate); }
   #hint { font-size: 14px; color: var(--slate); height: 18px; }
+  #who { font-family: inherit; font-size: 17px; font-weight: bold; padding: 10px 18px; border: 3px solid var(--terra);
+    background: var(--ink); color: var(--gold); min-width: 216px; }
+  #who.me { border-color: var(--gold); background: var(--moss); color: #fff; }
+  #who[hidden] { display: none; }
 </style>
 </head>
 <body>
@@ -53,10 +61,12 @@
     <div id="veil">
       <h1>TERRIER</h1>
       <p>Ramasse les champignons.<br />Fuis les taupes.</p>
+      <button class="go alt" id="watch">REGARDER</button>
       <button class="go" id="go">JOUER</button>
     </div>
   </div>
-  <div id="hint">glisse le doigt · ou les flèches</div>
+  <button id="who" hidden>IL JOUE SEUL</button>
+  <div id="hint">regarde-le · ou joue toi-même</div>
 </div>
 
 <script src="https://cdn.jsdelivr.net/npm/phaser@4.3.0/dist/phaser.min.js"></script>
@@ -162,7 +172,7 @@ function addMole(S) {
 }
 
 function makeGame(seed) {
-  var S = { rng: seed | 0, t: 0, score: 0, over: false, sleep: 0, sprouted: 0,
+  var S = { rng: seed | 0, t: 0, score: 0, aiScore: 0, aiT: 0, over: false, sleep: 0, sprouted: 0,
             g: { x: START.x, y: START.y, dx: 0, dy: 0, p: 0, wx: 0, wy: 0 }, moles: [], shrooms: [], events: [] };
   for (var i = 0; i < SHROOMS_ON_BOARD; i++) sprout(S);
   for (i = 0; i < MOLES_AT_START; i++) addMole(S);
@@ -238,6 +248,40 @@ function tick(S, dt) {
     if (Math.abs(gx - mx) + Math.abs(gy - my) < CATCH_DIST) { S.over = true; S.events.push("caught"); return; }
   }
 }
+
+/* THE GOBLIN'S OWN HEAD — lets the goblin play alone. It picks the nearest mushroom it can
+   reach before any awake mole, steps toward it, and backs away from a mole five steps off.
+   It gets BOLDER the longer it goes without a mushroom (one step of safety less every 2 s),
+   so it never dithers for long: it dares, and sometimes it is caught — that is when a hand helps.
+   Pure like the rest: no clock, no dice; it remembers its last pick in the state (S.aiScore, S.aiT).
+   Returns the mushroom it wants. */
+function autoSteer(S) {
+  /* it thinks from the tile it is running INTO, so the turn is chosen before the junction, not after */
+  var g = S.g, ox = g.x + g.dx, oy = g.y + g.dy;
+  var d = distFrom(ox, oy), dm = [], i, k, s, mine, t = null, safe = null, ok, m;
+  if (S.aiScore !== S.score) { S.aiScore = S.score; S.aiT = S.t; }
+  var keep = Math.max(2, 5 - Math.floor((S.t - S.aiT) / 2)), lead, bestLead = -1e9, bold = null;
+  if (S.sleep <= 0) for (i = 0; i < S.moles.length; i++) { m = S.moles[i]; if (m.dig <= 0) dm.push(distFrom(m.x + m.dx, m.y + m.dy)); }
+  for (i = 0; i < S.shrooms.length; i++) {
+    s = S.shrooms[i]; mine = d[s.y * W + s.x];
+    if (t === null || mine < d[t.y * W + t.x]) t = s;
+    ok = true; lead = 99;
+    for (k = 0; k < dm.length; k++) { if (dm[k][s.y * W + s.x] <= mine) ok = false; lead = Math.min(lead, dm[k][s.y * W + s.x] - mine); }
+    if (ok && (safe === null || mine < d[safe.y * W + safe.x])) safe = s;
+    if (lead > bestLead) { bestLead = lead; bold = s; }      /* if none is safe: the one the moles are worst placed for */
+  }
+  t = safe || bold || t;
+  var dt = t ? distFrom(t.x, t.y) : null, best = null, bestScore = -1e9, nx, ny, danger, score;
+  for (k = 0; k < 4; k++) {
+    nx = ox + DIRS[k][0]; ny = oy + DIRS[k][1];
+    if (!open(nx, ny)) continue;
+    danger = 99; for (i = 0; i < dm.length; i++) danger = Math.min(danger, dm[i][ny * W + nx]);
+    score = (danger < keep ? danger * 100 - 1000 : 0) - (dt ? dt[ny * W + nx] : 0);
+    if (score > bestScore) { bestScore = score; best = DIRS[k]; }
+  }
+  if (best) setDir(S, best[0], best[1]);
+  return t;
+}
 /* ===== ARCADE-LOGIC-END ===== */
 /* ---------------- everything below is the screen: Phaser draws, thumbs steer, beeps sound ---------------- */
 (function () {
@@ -247,12 +291,20 @@ function tick(S, dt) {
   var veil = document.getElementById("veil"), hint = document.getElementById("hint"), goBtn = document.getElementById("go");
   var stage = document.getElementById("stage"), hud = document.getElementById("hud");
   var S = null, playing = false, acc = 0, STEP = 1 / 120, best = 0, runs = 0, game = null, scene = null;
+  var auto = false, helped = false, aim = null, lastAuto = false;      /* who steers; did a hand ever help; what the goblin wants */
+  var watchBtn = document.getElementById("watch"), who = document.getElementById("who");
+  function setAuto(on) {
+    auto = on; if (!on) { helped = true; aim = null; }
+    who.textContent = on ? "IL JOUE SEUL" : "TU JOUES";
+    who.className = on ? "" : "me";
+    hint.textContent = !playing ? "" : on ? "glisse le doigt pour prendre la main" : "touche le bouton pour lui rendre la main";
+  }
   try { best = parseInt(localStorage.getItem("terrier_best") || "0", 10) || 0; } catch (e) {}
   elBest.textContent = "record " + best;
 
   if (!window.Phaser) {                                   /* the CDN did not answer */
     veil.querySelector("p").innerHTML = "Pas de réseau :<br />le moteur n'a pas pu se charger.";
-    goBtn.disabled = true;
+    goBtn.disabled = true; watchBtn.disabled = true;
     return;
   }
 
@@ -307,7 +359,7 @@ function tick(S, dt) {
     art.refresh();
   }
 
-  var gob, moles = [], shrooms = [], pips = [], sparks, dust, bar, cam;
+  var gob, moles = [], shrooms = [], pips = [], sparks, dust, bar, cam, ring;
   function pool(list, i, frame, depth) {
     if (!list[i]) list[i] = scene.add.image(0, 0, "art", frame).setOrigin(0).setDepth(depth);
     return list[i].setVisible(true);
@@ -322,15 +374,19 @@ function tick(S, dt) {
     if (g.dx) gob.setFlipX(g.dx < 0);
     for (i = 0; i < S.shrooms.length; i++) {
       s = S.shrooms[i];
+      var wanted = auto && aim && aim.x === s.x && aim.y === s.y;
       pool(shrooms, i, "shroom", 1).setFrame(s.gold ? "gold" : "shroom").setPosition(s.x * T, s.y * T - (s.gold && Math.floor(t * 6) % 2 ? 1 : 0));
       /* a mushroom outside the view gets a pip on the edge of the screen that points to it */
       cxm = s.x * T + 8; cym = s.y * T + 8;
       if (cxm < v.x || cxm > v.right || cym < v.y || cym > v.bottom) {
         sx = Math.max(2, Math.min(VIEW - 7, Math.round(cxm - v.x) - 2)); sy = Math.max(2, Math.min(VIEW - 7, Math.round(cym - v.y) - 2));
-        pool(pips, n, "pip", 10).setScrollFactor(0).setPosition(sx, sy).setTint(s.gold ? 0xEBBC5C : 0xd9d2c0); n += 1;
+        pool(pips, n, "pip", 10).setScrollFactor(0).setPosition(sx, sy).setTint(wanted ? 0x9fd35a : s.gold ? 0xEBBC5C : 0xd9d2c0); n += 1;
       }
     }
     hideFrom(shrooms, S.shrooms.length);
+    /* while the goblin plays alone, a green ring blinks on the mushroom it is going for */
+    ring.setVisible(!!(auto && aim && playing && Math.floor(t * 4) % 2 === 0));
+    if (auto && aim) ring.setPosition(aim.x * T + 8, aim.y * T + 8);
     for (i = 0; i < S.moles.length; i++) {
       m = S.moles[i];
       /* a mole outside the view gets a red pip too: nothing may bite from where you cannot look */
@@ -353,24 +409,27 @@ function tick(S, dt) {
     goBtn.textContent = button;
     veil.classList.remove("hidden");
   }
-  function start() {
+  function start(watch) {
     if (!scene) return;
+    lastAuto = watch === true; helped = false; who.hidden = false;
     runs += 1;
     S = makeGame((Date.now() & 0x7fffffff) ^ (runs * 7919));
     playing = true; acc = 0;
-    elScore.textContent = "0"; veil.classList.add("hidden"); hint.textContent = "";
+    elScore.textContent = "0"; veil.classList.add("hidden"); setAuto(lastAuto);
     cam.centerOn(S.g.x * T + 8, S.g.y * T + 8);
     beep(440, 0.08, "square", 0.04);
   }
   function end() {
     playing = false;
-    var rec = S.score > best;
+    var rec = helped && S.score > best;          /* a run the goblin played all alone sets no record */
+    hint.textContent = "";
     if (rec) { best = S.score; try { localStorage.setItem("terrier_best", String(best)); } catch (e) {} }
     elBest.textContent = "record " + best;
     beep(160, 0.35, "sawtooth", 0.06);
     cam.shake(260, 0.02);
     setTimeout(function () {
-      show("ATTRAPÉ !", (S.score === 0 ? "Aucun champignon." : S.score + " champignon" + (S.score > 1 ? "s" : "") + ".") + (rec && S.score > 0 ? "<br />Nouveau record !" : ""), "ENCORE");
+      watchBtn.textContent = "REGARDER"; goBtn.textContent = "JOUER";
+      show(helped ? "ATTRAPÉ !" : "IL S'EST FAIT ATTRAPER", (S.score === 0 ? "Aucun champignon." : S.score + " champignon" + (S.score > 1 ? "s" : "") + ".") + (rec && S.score > 0 ? "<br />Nouveau record !" : ""), "JOUER");
     }, 450);
   }
 
@@ -381,6 +440,7 @@ function tick(S, dt) {
     gob = scene.add.image(START.x * T, START.y * T, "art", "goblin0").setOrigin(0).setDepth(3);
     sparks = scene.add.particles(0, 0, "art", { frame: "spark", speed: { min: 20, max: 60 }, lifespan: 260, tint: 0xEBBC5C, emitting: false }).setDepth(4);
     dust = scene.add.particles(0, 0, "art", { frame: "spark", speed: { min: 10, max: 35 }, lifespan: 420, tint: 0xc97a4e, emitting: false }).setDepth(4);
+    ring = scene.add.rectangle(0, 0, 16, 16).setStrokeStyle(1, 0x9fd35a).setDepth(5).setVisible(false);
     bar = scene.add.rectangle(0, VIEW - 4, VIEW, 4, 0xEBBC5C).setOrigin(0).setScrollFactor(0).setDepth(10).setVisible(false);
     cam.setBounds(0, 0, W * T, H * T);
     cam.startFollow(gob, true, 0.18, 0.18, -8, -8);
@@ -390,7 +450,7 @@ function tick(S, dt) {
     if (playing) {
       acc += Math.min(0.1, delta / 1000);
       while (acc >= STEP && !S.over) {
-        var gx = S.g.x, gy = S.g.y;
+        if (auto) aim = autoSteer(S);
         tick(S, STEP); acc -= STEP;
         for (var i = 0; i < S.events.length; i++) {
           var e = S.events[i];
@@ -432,14 +492,17 @@ function tick(S, dt) {
   game.events.once(Phaser.Core.Events.READY, function () { stage.insertBefore(game.canvas, veil); fit(); });
   window.addEventListener("resize", fit);
 
-  function dir(dx, dy) { if (S && playing) setDir(S, dx, dy); }
+  /* any steer from a hand takes the reins from the goblin */
+  function dir(dx, dy) { if (S && playing) { if (auto) { setAuto(false); beep(520, 0.05, "square", 0.04); } setDir(S, dx, dy); } }
+  who.addEventListener("click", function () { if (playing) { setAuto(!auto); beep(auto ? 330 : 520, 0.05, "square", 0.04); } });
+  watchBtn.addEventListener("click", function () { start(true); });
   window.addEventListener("keydown", function (e) {
     var k = e.key;
     if (k === "ArrowLeft" || k === "a" || k === "q") dir(-1, 0);
     else if (k === "ArrowRight" || k === "d") dir(1, 0);
     else if (k === "ArrowUp" || k === "w" || k === "z") dir(0, -1);
     else if (k === "ArrowDown" || k === "s") dir(0, 1);
-    else if ((k === " " || k === "Enter") && !playing) start();
+    else if ((k === " " || k === "Enter") && !playing) start(lastAuto);
     else return;
     e.preventDefault();
   });
@@ -461,9 +524,9 @@ function tick(S, dt) {
   document.addEventListener("mousedown", onDown);
   document.addEventListener("mousemove", onMove);
   document.addEventListener("mouseup", onUp);
-  goBtn.addEventListener("click", start);
+  goBtn.addEventListener("click", function () { start(false); });
 
-  window.TERRIER_DEBUG = { fit: fit, state: function () { return S; }, playing: function () { return playing; }, game: function () { return game; } };
+  window.TERRIER_DEBUG = { fit: fit, state: function () { return S; }, playing: function () { return playing; }, auto: function () { return auto; }, game: function () { return game; } };
 })();
 </script>
 </body>
