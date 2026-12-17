@@ -1,0 +1,362 @@
+<!doctype html>
+<!--
+  GALERIES — an arcade trial for the Goblin Warren.
+  authority=false · claim=NO_CLAIM · non-sovereign · TRIAL, not canon.
+
+  Why this file exists: the witness scored the Warren "boring" four times and
+  named the games they actually enjoy — fast arcade games you understand in ten
+  seconds and can lose. This is the smallest original test of that: one goblin,
+  one tunnel map, mushrooms to grab, a mole that hunts you and gets faster.
+
+  It is a SEPARATE file. It does not touch index.html, game.js, v2.html, v3.html
+  or any frozen file. The Warren's "never punish" law is lifted for this trial
+  only, by the operator's choice (2026-12-17): here you can be caught.
+
+  The rules live between the ARCADE-LOGIC markers below: no DOM, no clock, no
+  Math.random — galeries-selftest.js extracts that zone and runs it under Node.
+-->
+<html lang="fr">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+<title>Galeries</title>
+<style>
+  :root { --ink:#2B2118; --terra:#B5653B; --moss:#6A8245; --gold:#EBBC5C; --slate:#536C80; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; background: var(--ink); color: var(--gold);
+    font-family: "Courier New", ui-monospace, monospace; overflow: hidden; touch-action: none;
+    user-select: none; -webkit-user-select: none; }
+  #wrap { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 10px 8px; }
+  #hud { width: min(100%, 520px); display: flex; align-items: baseline; justify-content: space-between; padding: 0 6px; }
+  #score { font-size: 44px; font-weight: bold; line-height: 1; }
+  #best { font-size: 16px; color: var(--terra); }
+  #stage { position: relative; width: min(100%, 520px, calc(100vh - 150px)); aspect-ratio: 1 / 1; }
+  canvas { width: 100%; height: 100%; display: block; image-rendering: pixelated; image-rendering: crisp-edges;
+    border: 4px solid var(--terra); background: var(--ink); }
+  #veil { position: absolute; inset: 4px; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 14px; text-align: center; background: rgba(43, 33, 24, .86); padding: 18px; }
+  #veil.hidden { display: none; }
+  #veil h1 { margin: 0; font-size: 30px; letter-spacing: 2px; color: var(--gold); }
+  #veil p { margin: 0; font-size: 19px; line-height: 1.35; color: #f3e6c8; }
+  #veil .go { margin-top: 6px; font-size: 20px; padding: 12px 22px; border: 3px solid var(--gold); background: var(--moss);
+    color: #fff; font-family: inherit; font-weight: bold; }
+  #hint { font-size: 14px; color: var(--slate); height: 18px; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="hud"><div id="score" aria-label="champignons">0</div><div id="best">record 0</div></div>
+  <div id="stage">
+    <canvas id="c" width="208" height="208"></canvas>
+    <div id="veil">
+      <h1>GALERIES</h1>
+      <p>Ramasse les champignons.<br />Fuis la taupe.</p>
+      <button class="go" id="go">JOUER</button>
+    </div>
+  </div>
+  <div id="hint">glisse le doigt · ou les flèches</div>
+</div>
+
+<script>
+/* ===== ARCADE-LOGIC-BEGIN — pure rules: no DOM, no clock, no Math.random ===== */
+var MAP = [
+  "#############",
+  "#...........#",
+  "#.##.###.##.#",
+  "#.#.......#.#",
+  "#.#.##.##.#.#",
+  "#....#.#....#",
+  "#.##.....##.#",
+  "#....#.#....#",
+  "#.#.##.##.#.#",
+  "#.#.......#.#",
+  "#.##.###.##.#",
+  "#...........#",
+  "#############"
+];
+var W = MAP[0].length, H = MAP.length;
+var DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+var GOBLIN_SPEED = 6;          /* tiles per second */
+var MOLE_BASE = 2.4, MOLE_STEP = 0.08, MOLE_MAX = 5.6;
+var SHROOMS_ON_BOARD = 4;
+var GOLD_EVERY = 6;            /* every 6th mushroom that sprouts is golden */
+var SLEEP_SECONDS = 4;         /* a golden one puts the moles to sleep */
+var SECOND_MOLE_AT = 10, THIRD_MOLE_AT = 25;
+var DIG_SECONDS = 1.2;         /* a new mole is announced before it can move or bite */
+var CATCH_DIST = 0.6;
+
+function open(x, y) { return y >= 0 && y < H && x >= 0 && x < W && MAP[y].charAt(x) === "."; }
+
+/* seeded generator kept in the state, so a seed and the same inputs replay the same game */
+function rnd(S) {
+  S.rng = (S.rng + 0x6D2B79F5) | 0;
+  var t = Math.imul(S.rng ^ (S.rng >>> 15), 1 | S.rng);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+}
+
+/* steps from (sx,sy) to every open tile */
+function distFrom(sx, sy) {
+  var d = [], q = [[sx, sy]], i, k, c, nx, ny;
+  for (i = 0; i < W * H; i++) d.push(-1);
+  d[sy * W + sx] = 0;
+  for (i = 0; i < q.length; i++) {
+    c = q[i];
+    for (k = 0; k < 4; k++) {
+      nx = c[0] + DIRS[k][0]; ny = c[1] + DIRS[k][1];
+      if (open(nx, ny) && d[ny * W + nx] < 0) { d[ny * W + nx] = d[c[1] * W + c[0]] + 1; q.push([nx, ny]); }
+    }
+  }
+  return d;
+}
+
+function moleSpeed(S) { return Math.min(MOLE_MAX, MOLE_BASE + MOLE_STEP * S.score); }
+
+function sprout(S) {
+  var d = distFrom(S.g.x, S.g.y), free = [], x, y, i, taken;
+  for (y = 0; y < H; y++) for (x = 0; x < W; x++) {
+    if (!open(x, y) || d[y * W + x] < 3) continue;
+    taken = false;
+    for (i = 0; i < S.shrooms.length; i++) if (S.shrooms[i].x === x && S.shrooms[i].y === y) taken = true;
+    if (!taken) free.push([x, y]);
+  }
+  if (!free.length) return;
+  var c = free[Math.floor(rnd(S) * free.length)];
+  S.sprouted += 1;
+  S.shrooms.push({ x: c[0], y: c[1], gold: S.sprouted % GOLD_EVERY === 0 });
+}
+
+function addMole(S) {
+  var corners = [[1, 1], [W - 2, 1], [1, H - 2], [W - 2, H - 2]], d = distFrom(S.g.x, S.g.y), best = corners[0], i;
+  for (i = 1; i < 4; i++) if (d[corners[i][1] * W + corners[i][0]] > d[best[1] * W + best[0]]) best = corners[i];
+  S.moles.push({ x: best[0], y: best[1], dx: 0, dy: 0, p: 0, dig: DIG_SECONDS });
+}
+
+function makeGame(seed) {
+  var S = { rng: seed | 0, t: 0, score: 0, over: false, sleep: 0, sprouted: 0,
+            g: { x: 6, y: 6, dx: 0, dy: 0, p: 0, wx: 0, wy: 0 }, moles: [], shrooms: [], events: [] };
+  for (var i = 0; i < SHROOMS_ON_BOARD; i++) sprout(S);
+  addMole(S);
+  return S;
+}
+
+function setDir(S, dx, dy) { S.g.wx = dx; S.g.wy = dy; }
+
+function goblinChoose(S) {
+  var g = S.g;
+  if ((g.wx || g.wy) && open(g.x + g.wx, g.y + g.wy)) { g.dx = g.wx; g.dy = g.wy; }
+  else if (!open(g.x + g.dx, g.y + g.dy)) { g.dx = 0; g.dy = 0; }
+}
+
+function goblinArrive(S) {
+  var g = S.g, i, s;
+  for (i = 0; i < S.shrooms.length; i++) {
+    s = S.shrooms[i];
+    if (s.x === g.x && s.y === g.y) {
+      S.shrooms.splice(i, 1);
+      S.score += 1;
+      if (s.gold) { S.sleep = SLEEP_SECONDS; S.events.push("gold"); } else S.events.push("pick");
+      sprout(S);
+      if ((S.score === SECOND_MOLE_AT && S.moles.length < 2) || (S.score === THIRD_MOLE_AT && S.moles.length < 3)) { addMole(S); S.events.push("mole"); }
+      break;
+    }
+  }
+}
+
+/* a mole follows the shortest way most of the time, and wanders the rest: it can be outrun and outwitted */
+function moleChoose(S, m, d) {
+  var opts = [], k, nx, ny, best = null;
+  for (k = 0; k < 4; k++) {
+    nx = m.x + DIRS[k][0]; ny = m.y + DIRS[k][1];
+    if (!open(nx, ny)) continue;
+    if (DIRS[k][0] === -m.dx && DIRS[k][1] === -m.dy && (m.dx || m.dy)) continue;   /* no U-turn */
+    opts.push(DIRS[k]);
+    if (best === null || d[ny * W + nx] < d[(m.y + best[1]) * W + (m.x + best[0])]) best = DIRS[k];
+  }
+  if (!opts.length) { m.dx = -m.dx; m.dy = -m.dy; return; }
+  var pick = rnd(S) < 0.8 ? best : opts[Math.floor(rnd(S) * opts.length)];
+  m.dx = pick[0]; m.dy = pick[1];
+}
+
+function move(e, dist, choose, arrive) {
+  var guard = 0;
+  while (dist > 0 && guard++ < 16) {
+    if (!e.dx && !e.dy) { choose(); if (!e.dx && !e.dy) return; }
+    var need = 1 - e.p;
+    if (dist < need) { e.p += dist; return; }
+    dist -= need; e.x += e.dx; e.y += e.dy; e.p = 0;
+    if (arrive) arrive();
+    choose();
+  }
+}
+
+function tick(S, dt) {
+  if (S.over) return;
+  S.events.length = 0;
+  S.t += dt;
+  var g = S.g, i, m;
+  /* turning straight back is allowed in the middle of a tunnel */
+  if ((g.dx || g.dy) && g.wx === -g.dx && g.wy === -g.dy && g.p > 0) { g.x += g.dx; g.y += g.dy; g.dx = -g.dx; g.dy = -g.dy; g.p = 1 - g.p; }
+  move(g, GOBLIN_SPEED * dt, function () { goblinChoose(S); }, function () { goblinArrive(S); });
+  if (S.sleep > 0) S.sleep = Math.max(0, S.sleep - dt);
+  var d = distFrom(g.x, g.y), sp = moleSpeed(S);
+  for (i = 0; i < S.moles.length; i++) {
+    m = S.moles[i];
+    if (m.dig > 0) { m.dig = Math.max(0, m.dig - dt); continue; }
+    if (S.sleep > 0) continue;
+    (function (mm) { move(mm, sp * dt, function () { moleChoose(S, mm, d); }, null); })(m);
+    var gx = g.x + g.dx * g.p, gy = g.y + g.dy * g.p, mx = m.x + m.dx * m.p, my = m.y + m.dy * m.p;
+    if (Math.abs(gx - mx) + Math.abs(gy - my) < CATCH_DIST) { S.over = true; S.events.push("caught"); return; }
+  }
+}
+/* ===== ARCADE-LOGIC-END ===== */
+
+/* ---------------- everything below is the screen: drawing, thumbs, sound ---------------- */
+(function () {
+  var INK = "#2B2118", TERRA = "#B5653B", MOSS = "#6A8245", GOLD = "#EBBC5C", SLATE = "#536C80";
+  var T = 16, cv = document.getElementById("c"), cx = cv.getContext("2d");
+  var elScore = document.getElementById("score"), elBest = document.getElementById("best");
+  var veil = document.getElementById("veil"), hint = document.getElementById("hint");
+  var S = null, playing = false, last = 0, acc = 0, STEP = 1 / 120, best = 0, runs = 0;
+  try { best = parseInt(localStorage.getItem("galeries_best") || "0", 10) || 0; } catch (e) {}
+  elBest.textContent = "record " + best;
+
+  var ac = null;
+  function beep(f, dur, type, vol) {
+    try {
+      ac = ac || new (window.AudioContext || window.webkitAudioContext)();
+      var o = ac.createOscillator(), g = ac.createGain();
+      o.type = type || "square"; o.frequency.value = f; g.gain.value = vol || 0.05;
+      g.gain.exponentialRampToValueAtTime(0.0001, ac.currentTime + dur);
+      o.connect(g); g.connect(ac.destination); o.start(); o.stop(ac.currentTime + dur);
+    } catch (e) {}
+  }
+
+  function px(x, y, w, h, c) { cx.fillStyle = c; cx.fillRect(Math.round(x), Math.round(y), w, h); }
+
+  function drawMap() {
+    px(0, 0, 208, 208, TERRA);
+    for (var y = 0; y < H; y++) for (var x = 0; x < W; x++) {
+      if (open(x, y)) px(x * T, y * T, T, T, INK);
+      else { px(x * T + 3, y * T + 4, 2, 2, "#9c5430"); px(x * T + 10, y * T + 9, 2, 2, "#c97a4e"); px(x * T + 6, y * T + 13, 2, 1, "#9c5430"); }
+    }
+  }
+  function drawShroom(s, t) {
+    var x = s.x * T, y = s.y * T, cap = s.gold ? GOLD : "#d9d2c0", bob = s.gold && (Math.floor(t * 6) % 2) ? -1 : 0;
+    if (s.gold) px(x + 2, y + 2 + bob, 12, 12, "rgba(235,188,92,.22)");
+    px(x + 4, y + 5 + bob, 8, 4, cap); px(x + 5, y + 4 + bob, 6, 1, cap);
+    px(x + 7, y + 9 + bob, 2, 4, "#f3e6c8");
+    if (!s.gold) { px(x + 5, y + 6 + bob, 1, 1, TERRA); px(x + 9, y + 7 + bob, 1, 1, TERRA); }
+  }
+  function drawGoblin(g, t) {
+    var x = (g.x + g.dx * g.p) * T, y = (g.y + g.dy * g.p) * T, step = (g.dx || g.dy) && Math.floor(t * 10) % 2;
+    px(x + 1, y + 4, 3, 3, MOSS); px(x + 12, y + 4, 3, 3, MOSS);          /* ears */
+    px(x + 4, y + 2, 8, 8, MOSS);                                          /* head */
+    px(x + 5, y + 5, 2, 2, "#fff"); px(x + 9, y + 5, 2, 2, "#fff");
+    px(x + 6 + (g.dx > 0 ? 0 : g.dx < 0 ? -1 : 0), y + 5 + (g.dy > 0 ? 1 : 0), 1, 1, INK);
+    px(x + 10 + (g.dx > 0 ? 0 : g.dx < 0 ? -1 : 0), y + 5 + (g.dy > 0 ? 1 : 0), 1, 1, INK);
+    px(x + 5, y + 10, 6, 3, TERRA);                                        /* tunic */
+    px(x + 5 + (step ? 1 : 0), y + 13, 2, 2, INK === INK ? "#f3e6c8" : INK); px(x + 9 - (step ? 1 : 0), y + 13, 2, 2, "#f3e6c8");
+  }
+  function drawMole(m, t, asleep) {
+    var x = (m.x + m.dx * m.p) * T, y = (m.y + m.dy * m.p) * T;
+    if (m.dig > 0) {                                                       /* the earth shakes before it comes out */
+      var k = Math.floor(t * 14) % 2;
+      px(x + 3 + k, y + 9, 10, 4, TERRA); px(x + 5 - k, y + 7, 6, 2, "#c97a4e"); px(x + 7, y + 5 + k, 2, 2, "#c97a4e");
+      return;
+    }
+    px(x + 2, y + 5, 12, 9, SLATE); px(x + 4, y + 3, 8, 3, SLATE);         /* body */
+    px(x + 1, y + 11, 3, 3, "#f3e6c8"); px(x + 12, y + 11, 3, 3, "#f3e6c8"); /* claws */
+    px(x + 7, y + 8, 2, 2, "#e8a0a0");                                      /* nose */
+    if (asleep) { px(x + 4, y + 6, 3, 1, INK); px(x + 9, y + 6, 3, 1, INK); px(x + 13, y + 1 - (Math.floor(t * 3) % 2), 2, 2, "#fff"); }
+    else { px(x + 5, y + 6, 1, 1, "#fff"); px(x + 10, y + 6, 1, 1, "#fff"); }
+  }
+  function draw() {
+    drawMap();
+    if (!S) return;
+    for (var i = 0; i < S.shrooms.length; i++) drawShroom(S.shrooms[i], S.t);
+    for (i = 0; i < S.moles.length; i++) drawMole(S.moles[i], S.t, S.sleep > 0);
+    drawGoblin(S.g, S.t);
+    if (S.sleep > 0) px(0, 204, Math.round(208 * S.sleep / SLEEP_SECONDS), 4, GOLD);
+  }
+
+  function show(title, line, button) {
+    veil.querySelector("h1").textContent = title;
+    veil.querySelector("p").innerHTML = line;
+    document.getElementById("go").textContent = button;
+    veil.classList.remove("hidden");
+  }
+  function start() {
+    runs += 1;
+    S = makeGame((Date.now() & 0x7fffffff) ^ (runs * 7919));
+    playing = true; acc = 0; last = 0;
+    elScore.textContent = "0"; veil.classList.add("hidden"); hint.textContent = "";
+    beep(440, 0.08, "square", 0.04);
+  }
+  function end() {
+    playing = false;
+    var rec = S.score > best;
+    if (rec) { best = S.score; try { localStorage.setItem("galeries_best", String(best)); } catch (e) {} }
+    elBest.textContent = "record " + best;
+    beep(160, 0.35, "sawtooth", 0.06);
+    setTimeout(function () {
+      show("ATTRAPÉ !", (S.score === 0 ? "Aucun champignon." : S.score + " champignon" + (S.score > 1 ? "s" : "") + ".") + (rec && S.score > 0 ? "<br />Nouveau record !" : ""), "ENCORE");
+    }, 450);
+  }
+  function frame(now) {
+    requestAnimationFrame(frame);
+    if (playing) {
+      if (!last) last = now;
+      acc += Math.min(0.1, (now - last) / 1000); last = now;
+      while (acc >= STEP && !S.over) {
+        tick(S, STEP); acc -= STEP;
+        for (var i = 0; i < S.events.length; i++) {
+          var e = S.events[i];
+          if (e === "pick") beep(660 + 20 * Math.min(S.score, 30), 0.06, "square", 0.04);
+          else if (e === "gold") { beep(880, 0.1, "triangle", 0.06); setTimeout(function () { beep(1320, 0.14, "triangle", 0.06); }, 90); }
+          else if (e === "mole") beep(110, 0.3, "sawtooth", 0.05);
+        }
+      }
+      elScore.textContent = String(S.score);
+      if (S.over) end();
+    }
+    draw();
+  }
+
+  function dir(dx, dy) { if (S && playing) setDir(S, dx, dy); }
+  window.addEventListener("keydown", function (e) {
+    var k = e.key;
+    if (k === "ArrowLeft" || k === "a" || k === "q") dir(-1, 0);
+    else if (k === "ArrowRight" || k === "d") dir(1, 0);
+    else if (k === "ArrowUp" || k === "w" || k === "z") dir(0, -1);
+    else if (k === "ArrowDown" || k === "s") dir(0, 1);
+    else if ((k === " " || k === "Enter") && !playing) start();
+    else return;
+    e.preventDefault();
+  });
+  var sx = 0, sy = 0, down = false;
+  function pt(e) { var t = e.touches ? e.touches[0] : e; return [t.clientX, t.clientY]; }
+  function onDown(e) { var p = pt(e); sx = p[0]; sy = p[1]; down = true; }
+  function onMove(e) {
+    if (!down) return;
+    var p = pt(e), dx = p[0] - sx, dy = p[1] - sy;
+    if (Math.abs(dx) < 14 && Math.abs(dy) < 14) return;
+    if (Math.abs(dx) > Math.abs(dy)) dir(dx > 0 ? 1 : -1, 0); else dir(0, dy > 0 ? 1 : -1);
+    sx = p[0]; sy = p[1];                       /* keep the thumb down and steer again without lifting */
+    if (e.cancelable) e.preventDefault();
+  }
+  function onUp() { down = false; }
+  document.addEventListener("touchstart", onDown, { passive: true });
+  document.addEventListener("touchmove", onMove, { passive: false });
+  document.addEventListener("touchend", onUp);
+  document.addEventListener("mousedown", onDown);
+  document.addEventListener("mousemove", onMove);
+  document.addEventListener("mouseup", onUp);
+  document.getElementById("go").addEventListener("click", start);
+
+  window.GALERIES_DEBUG = { state: function () { return S; }, playing: function () { return playing; } };
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
