@@ -2,6 +2,7 @@
    Extracts the pure rules between the ARCADE-LOGIC markers and runs them under
    Node: no browser, no clock, no network. Run whole:
      node galeries-selftest.js galeries.html
+     node galeries-selftest.js terrier.html     (same rules, bigger warren, drawn by Phaser)
    authority=false · claim=NO_CLAIM · a witness script, not part of the game. */
 "use strict";
 const fs = require("fs"), path = require("path");
@@ -9,18 +10,20 @@ const html = fs.readFileSync(path.join(__dirname, process.argv[2] || "galeries.h
 const m = html.match(/\/\* ===== ARCADE-LOGIC-BEGIN[\s\S]*?\*\/([\s\S]*?)\/\* ===== ARCADE-LOGIC-END/);
 if (!m) { console.log("FAIL: logic markers not found"); process.exit(1); }
 const code = m[1];
-(0, eval)(code + "\n;globalThis.G={MAP,W,H,open,distFrom,makeGame,setDir,tick,moleSpeed,GOBLIN_SPEED,MOLE_MAX,SECOND_MOLE_AT,SLEEP_SECONDS,DIG_SECONDS};");
+(0, eval)(code + "\n;globalThis.G={MAP,W,H,open,distFrom,makeGame,setDir,tick,moleSpeed,GOBLIN_SPEED,MOLE_MAX,SECOND_MOLE_AT,SLEEP_SECONDS,DIG_SECONDS,SHROOMS_ON_BOARD};");
 const G = globalThis.G;
+/* where a run starts and how many moles it starts with are read from a fresh game, so both files fit */
+const FRESH = G.makeGame(1), SX = FRESH.g.x, SY = FRESH.g.y, MOLES0 = FRESH.moles.length;
 let pass = 0, fail = 0;
 function check(name, ok, detail) { (ok ? pass++ : fail++); console.log((ok ? "PASS " : "FAIL ") + name + " — " + detail); }
 const DT = 1 / 120;
 
 /* G1: the rules zone is pure */
-check("G1_rules_are_pure", !/Math\.random|Date\.|document\.|window\.|localStorage|fetch\(/.test(code), "no random, clock, DOM, storage or network in the rules");
+check("G1_rules_are_pure", !/Math\.random|Date\.|document\.|window\.|localStorage|fetch\(|Phaser/.test(code), "no random, clock, DOM, storage, network or engine in the rules");
 
 /* G2: every tunnel is reachable and none is a dead end (you can always keep running) */
 (function () {
-  const d = G.distFrom(6, 6); let unreachable = 0, dead = 0, tiles = 0;
+  const d = G.distFrom(SX, SY); let unreachable = 0, dead = 0, tiles = 0;
   for (let y = 0; y < G.H; y++) for (let x = 0; x < G.W; x++) {
     if (!G.open(x, y)) continue; tiles++;
     if (d[y * G.W + x] < 0) unreachable++;
@@ -30,20 +33,27 @@ check("G1_rules_are_pure", !/Math\.random|Date\.|document\.|window\.|localStorag
   check("G2_map_connected_no_dead_end", unreachable === 0 && dead === 0, tiles + " tunnel tiles, " + unreachable + " unreachable, " + dead + " dead ends");
 })();
 
-/* a careful scripted player: go for the nearest mushroom, but never step next to an awake mole */
+/* a careful scripted player: go for a mushroom no mole is guarding, and never step next to an awake mole */
 function bot(S) {
   const NB = [[1, 0], [-1, 0], [0, 1], [0, -1]];
-  const d = G.distFrom(S.g.x, S.g.y); let t = null;
-  for (const s of S.shrooms) if (!t || d[s.y * G.W + s.x] < d[t.y * G.W + t.x]) t = s;
-  const dt = t ? G.distFrom(t.x, t.y) : null;
+  const d = G.distFrom(S.g.x, S.g.y);
   const awake = S.sleep > 0 ? [] : S.moles.filter(m => m.dig <= 0);
   const dm = awake.map(m => G.distFrom(m.x + m.dx, m.y + m.dy));
+  /* nearest mushroom it can reach before any mole does; if none, simply the nearest */
+  let t = null, safe = null;
+  for (const s of S.shrooms) {
+    const mine = d[s.y * G.W + s.x];
+    if (!t || mine < d[t.y * G.W + t.x]) t = s;
+    if (dm.every(q => q[s.y * G.W + s.x] > mine) && (!safe || mine < d[safe.y * G.W + safe.x])) safe = s;
+  }
+  t = safe || t;
+  const dt = t ? G.distFrom(t.x, t.y) : null;
   let best = null, bestScore = -1e9;
   for (const k of NB) {
     const nx = S.g.x + k[0], ny = S.g.y + k[1];
     if (!G.open(nx, ny)) continue;
     let danger = 99; for (const q of dm) danger = Math.min(danger, q[ny * G.W + nx]);
-    const score = (danger < 4 ? danger * 100 - 1000 : 0) - (dt ? dt[ny * G.W + nx] : 0);
+    const score = (danger < 5 ? danger * 100 - 1000 : 0) - (dt ? dt[ny * G.W + nx] : 0);
     if (score > bestScore) { bestScore = score; best = k; }
   }
   if (best) G.setDir(S, best[0], best[1]);
@@ -82,22 +92,22 @@ function play(seed, seconds, useBot) {
     for (let i = 0; i < 120 * 15 && !T.over && T.score === 0; i++) { bot(T); G.tick(T, DT); }
     if (T.score === 1) S = T;
   }
-  check("G6_pick_scores_one_and_resprouts", !!S && S.score === 1 && S.shrooms.length === 4, S ? "score 1, " + S.shrooms.length + " mushrooms on the board" : "no run picked a mushroom");
+  check("G6_pick_scores_one_and_resprouts", !!S && S.score === 1 && S.shrooms.length === G.SHROOMS_ON_BOARD, S ? "score 1, " + S.shrooms.length + " mushrooms on the board" : "no run picked a mushroom");
 })();
 
 /* G7: it gets harder — the mole speeds up with the score, stays under the goblin's speed, and a second one comes */
 (function () {
   const a = G.moleSpeed({ score: 0 }), b = G.moleSpeed({ score: 10 }), cap = G.moleSpeed({ score: 999 });
   let second = false;
-  for (let seed = 1; seed <= 60 && !second; seed++) { const S = play(seed, 120, true); if (S.score >= G.SECOND_MOLE_AT && S.moles.length >= 2) second = true; }
+  for (let seed = 1; seed <= 60 && !second; seed++) { const S = play(seed, 120, true); if (S.score >= G.SECOND_MOLE_AT && S.moles.length > MOLES0) second = true; }
   check("G7_pressure_rises_but_stays_fair", b > a && cap === G.MOLE_MAX && cap < G.GOBLIN_SPEED && second,
-    "mole " + a + " → " + b + " tiles/s, capped at " + cap + " (goblin " + G.GOBLIN_SPEED + "); second mole seen: " + second);
+    "mole " + a + " → " + b + " tiles/s, capped at " + cap + " (goblin " + G.GOBLIN_SPEED + "); one more mole seen: " + second);
 })();
 
 /* G8: a golden mushroom puts the moles to sleep: they neither move nor bite while it lasts */
 (function () {
   const S = G.makeGame(5);
-  S.shrooms = [{ x: 7, y: 6, gold: true }]; G.setDir(S, 1, 0);
+  S.shrooms = [{ x: SX + 1, y: SY, gold: true }]; G.setDir(S, 1, 0);
   for (let i = 0; i < 120 && S.score === 0; i++) G.tick(S, DT);
   const slept = S.sleep > 0, pos = JSON.stringify(S.moles.map(m => [m.x, m.y, m.p]));
   S.moles[0].dig = 0; S.moles[0].x = S.g.x; S.moles[0].y = S.g.y; S.moles[0].p = 0;      /* a mole right on the goblin */

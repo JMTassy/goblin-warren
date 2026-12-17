@@ -1,0 +1,470 @@
+<!doctype html>
+<!--
+  TERRIER — the Galeries arcade trial, rebuilt on Phaser, in a warren bigger than the screen.
+  authority=false · claim=NO_CLAIM · non-sovereign · TRIAL, not canon.
+
+  Why this file exists: the operator chose (2026-12-17) to try Phaser on a separate
+  trial. Same rules as galeries.html — grab mushrooms, flee the moles — but the warren
+  is four burrow rooms joined by gates, and a camera follows the goblin through it.
+
+  It is a SEPARATE file. It does not touch index.html, game.js, v2.html, v3.html,
+  galeries.html or any frozen file. The Warren's "never punish" law is lifted for
+  this trial only, as it is for galeries.html: here you can be caught.
+
+  The rules live between the ARCADE-LOGIC markers below: no DOM, no clock, no
+  Math.random, no Phaser — galeries-selftest.js extracts that zone and runs it under
+  Node (node galeries-selftest.js terrier.html). Phaser only draws.
+
+  One network need: Phaser 4.3.0 (MIT licence) from the jsDelivr CDN, loaded at run time.
+-->
+<html lang="fr">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+<title>Terrier</title>
+<style>
+  :root { --ink:#2B2118; --terra:#B5653B; --moss:#6A8245; --gold:#EBBC5C; --slate:#536C80; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; background: var(--ink); color: var(--gold);
+    font-family: "Courier New", ui-monospace, monospace; overflow: hidden; touch-action: none;
+    user-select: none; -webkit-user-select: none; }
+  #wrap { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 10px 8px; }
+  #hud { width: 216px; display: flex; align-items: baseline; justify-content: space-between; padding: 0 6px; }
+  #score { font-size: 44px; font-weight: bold; line-height: 1; }
+  #best { font-size: 16px; color: var(--terra); }
+  /* the board is sized by fit() below to a WHOLE number of screen pixels per game pixel */
+  #stage { position: relative; box-sizing: content-box; width: 208px; height: 208px; border: 4px solid var(--terra); background: var(--ink); }
+  #stage canvas { display: block; image-rendering: pixelated; image-rendering: crisp-edges; }
+  #veil { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 14px; text-align: center; background: rgba(43, 33, 24, .86); padding: 18px; }
+  #veil.hidden { display: none; }
+  #veil h1 { margin: 0; font-size: 30px; letter-spacing: 2px; color: var(--gold); }
+  #veil p { margin: 0; font-size: 19px; line-height: 1.35; color: #f3e6c8; }
+  #veil .go { margin-top: 6px; font-size: 20px; padding: 12px 22px; border: 3px solid var(--gold); background: var(--moss);
+    color: #fff; font-family: inherit; font-weight: bold; }
+  #veil .go[disabled] { opacity: .4; }
+  #hint { font-size: 14px; color: var(--slate); height: 18px; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="hud"><div id="score" aria-label="champignons">0</div><div id="best">record 0</div></div>
+  <div id="stage">
+    <div id="veil">
+      <h1>TERRIER</h1>
+      <p>Ramasse les champignons.<br />Fuis les taupes.</p>
+      <button class="go" id="go">JOUER</button>
+    </div>
+  </div>
+  <div id="hint">glisse le doigt · ou les flèches</div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/phaser@4.3.0/dist/phaser.min.js"></script>
+<script>
+/* ===== ARCADE-LOGIC-BEGIN — pure rules: no DOM, no clock, no Math.random ===== */
+/* one burrow room; the warren is four of them joined by gates */
+var ROOM = [
+  "#############",
+  "#...........#",
+  "#.##.###.##.#",
+  "#.#.......#.#",
+  "#.#.##.##.#.#",
+  "#....#.#....#",
+  "#.##.....##.#",
+  "#....#.#....#",
+  "#.#.##.##.#.#",
+  "#.#.......#.#",
+  "#.##.###.##.#",
+  "#...........#",
+  "#############"
+];
+var GATES = [1, 6, 11, 13, 18, 23];
+var MAP = (function () {
+  var rows = [], x, y, row, c;
+  for (y = 0; y < 25; y++) {
+    row = "";
+    for (x = 0; x < 25; x++) {
+      c = ROOM[y <= 12 ? y : y - 12].charAt(x <= 12 ? x : x - 12);
+      if ((x === 12 && GATES.indexOf(y) >= 0) || (y === 12 && GATES.indexOf(x) >= 0)) c = ".";
+      row += c;
+    }
+    rows.push(row);
+  }
+  return rows;
+})();
+var W = MAP[0].length, H = MAP.length;
+var START = { x: 6, y: 6 };
+var DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+var GOBLIN_SPEED = 6;          /* tiles per second */
+var MOLE_BASE = 2.4, MOLE_STEP = 0.08, MOLE_MAX = 5.6;
+var SHROOMS_ON_BOARD = 8;
+var SPROUT_NEAR = 3, SPROUT_FAR = 12;   /* a mushroom grows close enough to be worth the run */
+var MOLES_AT_START = 1;
+var MOLE_NEAR = 8;                     /* a new mole digs out at least this far from the goblin */
+var GOLD_EVERY = 6;            /* every 6th mushroom that sprouts is golden */
+var SLEEP_SECONDS = 4;         /* a golden one puts the moles to sleep */
+var SECOND_MOLE_AT = 10, THIRD_MOLE_AT = 25;
+var DIG_SECONDS = 1.2;         /* a new mole is announced before it can move or bite */
+var CATCH_DIST = 0.6;
+
+function open(x, y) { return y >= 0 && y < H && x >= 0 && x < W && MAP[y].charAt(x) === "."; }
+
+/* seeded generator kept in the state, so a seed and the same inputs replay the same game */
+function rnd(S) {
+  S.rng = (S.rng + 0x6D2B79F5) | 0;
+  var t = Math.imul(S.rng ^ (S.rng >>> 15), 1 | S.rng);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+}
+
+/* steps from (sx,sy) to every open tile */
+function distFrom(sx, sy) {
+  var d = [], q = [[sx, sy]], i, k, c, nx, ny;
+  for (i = 0; i < W * H; i++) d.push(-1);
+  d[sy * W + sx] = 0;
+  for (i = 0; i < q.length; i++) {
+    c = q[i];
+    for (k = 0; k < 4; k++) {
+      nx = c[0] + DIRS[k][0]; ny = c[1] + DIRS[k][1];
+      if (open(nx, ny) && d[ny * W + nx] < 0) { d[ny * W + nx] = d[c[1] * W + c[0]] + 1; q.push([nx, ny]); }
+    }
+  }
+  return d;
+}
+
+function moleSpeed(S) { return Math.min(MOLE_MAX, MOLE_BASE + MOLE_STEP * S.score); }
+
+function sprout(S) {
+  var d = distFrom(S.g.x, S.g.y), free = [], x, y, i, taken;
+  for (y = 0; y < H; y++) for (x = 0; x < W; x++) {
+    if (!open(x, y) || d[y * W + x] < SPROUT_NEAR || d[y * W + x] > SPROUT_FAR) continue;
+    taken = false;
+    for (i = 0; i < S.shrooms.length; i++) if (S.shrooms[i].x === x && S.shrooms[i].y === y) taken = true;
+    if (!taken) free.push([x, y]);
+  }
+  if (!free.length) return;
+  var c = free[Math.floor(rnd(S) * free.length)];
+  S.sprouted += 1;
+  S.shrooms.push({ x: c[0], y: c[1], gold: S.sprouted % GOLD_EVERY === 0 });
+}
+
+function addMole(S) {
+  /* the nearest room corner that is still MOLE_NEAR steps away and has no mole on it */
+  var d = distFrom(S.g.x, S.g.y), best = null, bd = 0, xs = [1, 11, 13, 23], i, j, k, x, y, dd, used;
+  for (i = 0; i < 4; i++) for (j = 0; j < 4; j++) {
+    x = xs[i]; y = xs[j]; dd = d[y * W + x]; used = false;
+    for (k = 0; k < S.moles.length; k++) if (S.moles[k].x === x && S.moles[k].y === y) used = true;
+    if (used || dd < MOLE_NEAR) continue;
+    if (best === null || dd < bd) { best = [x, y]; bd = dd; }
+  }
+  if (best === null) best = [1, 1];
+  S.moles.push({ x: best[0], y: best[1], dx: 0, dy: 0, p: 0, dig: DIG_SECONDS });
+}
+
+function makeGame(seed) {
+  var S = { rng: seed | 0, t: 0, score: 0, over: false, sleep: 0, sprouted: 0,
+            g: { x: START.x, y: START.y, dx: 0, dy: 0, p: 0, wx: 0, wy: 0 }, moles: [], shrooms: [], events: [] };
+  for (var i = 0; i < SHROOMS_ON_BOARD; i++) sprout(S);
+  for (i = 0; i < MOLES_AT_START; i++) addMole(S);
+  return S;
+}
+
+function setDir(S, dx, dy) { S.g.wx = dx; S.g.wy = dy; }
+
+function goblinChoose(S) {
+  var g = S.g;
+  if ((g.wx || g.wy) && open(g.x + g.wx, g.y + g.wy)) { g.dx = g.wx; g.dy = g.wy; }
+  else if (!open(g.x + g.dx, g.y + g.dy)) { g.dx = 0; g.dy = 0; }
+}
+
+function goblinArrive(S) {
+  var g = S.g, i, s;
+  for (i = 0; i < S.shrooms.length; i++) {
+    s = S.shrooms[i];
+    if (s.x === g.x && s.y === g.y) {
+      S.shrooms.splice(i, 1);
+      S.score += 1;
+      if (s.gold) { S.sleep = SLEEP_SECONDS; S.events.push("gold"); } else S.events.push("pick");
+      sprout(S);
+      if ((S.score === SECOND_MOLE_AT && S.moles.length < MOLES_AT_START + 1) || (S.score === THIRD_MOLE_AT && S.moles.length < MOLES_AT_START + 2)) { addMole(S); S.events.push("mole"); }
+      break;
+    }
+  }
+}
+
+/* a mole follows the shortest way most of the time, and wanders the rest: it can be outrun and outwitted */
+function moleChoose(S, m, d) {
+  var opts = [], k, nx, ny, best = null;
+  for (k = 0; k < 4; k++) {
+    nx = m.x + DIRS[k][0]; ny = m.y + DIRS[k][1];
+    if (!open(nx, ny)) continue;
+    if (DIRS[k][0] === -m.dx && DIRS[k][1] === -m.dy && (m.dx || m.dy)) continue;   /* no U-turn */
+    opts.push(DIRS[k]);
+    if (best === null || d[ny * W + nx] < d[(m.y + best[1]) * W + (m.x + best[0])]) best = DIRS[k];
+  }
+  if (!opts.length) { m.dx = -m.dx; m.dy = -m.dy; return; }
+  var pick = rnd(S) < 0.8 ? best : opts[Math.floor(rnd(S) * opts.length)];
+  m.dx = pick[0]; m.dy = pick[1];
+}
+
+function move(e, dist, choose, arrive) {
+  var guard = 0;
+  while (dist > 0 && guard++ < 16) {
+    if (!e.dx && !e.dy) { choose(); if (!e.dx && !e.dy) return; }
+    var need = 1 - e.p;
+    if (dist < need) { e.p += dist; return; }
+    dist -= need; e.x += e.dx; e.y += e.dy; e.p = 0;
+    if (arrive) arrive();
+    choose();
+  }
+}
+
+function tick(S, dt) {
+  if (S.over) return;
+  S.events.length = 0;
+  S.t += dt;
+  var g = S.g, i, m;
+  /* turning straight back is allowed in the middle of a tunnel */
+  if ((g.dx || g.dy) && g.wx === -g.dx && g.wy === -g.dy && g.p > 0) { g.x += g.dx; g.y += g.dy; g.dx = -g.dx; g.dy = -g.dy; g.p = 1 - g.p; }
+  move(g, GOBLIN_SPEED * dt, function () { goblinChoose(S); }, function () { goblinArrive(S); });
+  if (S.sleep > 0) S.sleep = Math.max(0, S.sleep - dt);
+  var d = distFrom(g.x, g.y), sp = moleSpeed(S);
+  for (i = 0; i < S.moles.length; i++) {
+    m = S.moles[i];
+    if (m.dig > 0) { m.dig = Math.max(0, m.dig - dt); continue; }
+    if (S.sleep > 0) continue;
+    (function (mm) { move(mm, sp * dt, function () { moleChoose(S, mm, d); }, null); })(m);
+    var gx = g.x + g.dx * g.p, gy = g.y + g.dy * g.p, mx = m.x + m.dx * m.p, my = m.y + m.dy * m.p;
+    if (Math.abs(gx - mx) + Math.abs(gy - my) < CATCH_DIST) { S.over = true; S.events.push("caught"); return; }
+  }
+}
+/* ===== ARCADE-LOGIC-END ===== */
+/* ---------------- everything below is the screen: Phaser draws, thumbs steer, beeps sound ---------------- */
+(function () {
+  var INK = "#2B2118", TERRA = "#B5653B", MOSS = "#6A8245", GOLD = "#EBBC5C", SLATE = "#536C80", CREAM = "#f3e6c8";
+  var T = 16, VIEW = 208;
+  var elScore = document.getElementById("score"), elBest = document.getElementById("best");
+  var veil = document.getElementById("veil"), hint = document.getElementById("hint"), goBtn = document.getElementById("go");
+  var stage = document.getElementById("stage"), hud = document.getElementById("hud");
+  var S = null, playing = false, acc = 0, STEP = 1 / 120, best = 0, runs = 0, game = null, scene = null;
+  try { best = parseInt(localStorage.getItem("terrier_best") || "0", 10) || 0; } catch (e) {}
+  elBest.textContent = "record " + best;
+
+  if (!window.Phaser) {                                   /* the CDN did not answer */
+    veil.querySelector("p").innerHTML = "Pas de réseau :<br />le moteur n'a pas pu se charger.";
+    goBtn.disabled = true;
+    return;
+  }
+
+  var ac = null;
+  function beep(f, dur, type, vol) {
+    try {
+      ac = ac || new (window.AudioContext || window.webkitAudioContext)();
+      var o = ac.createOscillator(), g = ac.createGain();
+      o.type = type || "square"; o.frequency.value = f; g.gain.value = vol || 0.05;
+      g.gain.exponentialRampToValueAtTime(0.0001, ac.currentTime + dur);
+      o.connect(g); g.connect(ac.destination); o.start(); o.stop(ac.currentTime + dur);
+    } catch (e) {}
+  }
+
+  /* all art is drawn here, pixel by pixel, into two canvas textures: nothing is borrowed */
+  function paint(sc) {
+    var map = sc.textures.createCanvas("map", W * T, H * T), c = map.context, x, y;
+    function px(X, Y, w, h, col) { c.fillStyle = col; c.fillRect(X, Y, w, h); }
+    px(0, 0, W * T, H * T, TERRA);
+    for (y = 0; y < H; y++) for (x = 0; x < W; x++) {
+      if (open(x, y)) px(x * T, y * T, T, T, INK);
+      else { px(x * T + 3, y * T + 4, 2, 2, "#9c5430"); px(x * T + 10, y * T + 9, 2, 2, "#c97a4e"); px(x * T + 6, y * T + 13, 2, 1, "#9c5430"); }
+    }
+    map.refresh();
+
+    var art = sc.textures.createCanvas("art", 16 * 8, 32), n = 0;
+    c = art.context;
+    function cell(name, fn) { var X = (n % 8) * 16, Y = Math.floor(n / 8) * 16; fn(X, Y); art.add(name, 0, X, Y, 16, 16); n += 1; }
+    function goblin(step) { return function (X, Y) {
+      px(X + 1, Y + 4, 3, 3, MOSS); px(X + 12, Y + 4, 3, 3, MOSS); px(X + 4, Y + 2, 8, 8, MOSS);
+      px(X + 5, Y + 5, 2, 2, "#fff"); px(X + 9, Y + 5, 2, 2, "#fff"); px(X + 6, Y + 5, 1, 1, INK); px(X + 10, Y + 5, 1, 1, INK);
+      px(X + 5, Y + 10, 6, 3, TERRA);
+      px(X + 5 + step, Y + 13, 2, 2, CREAM); px(X + 9 - step, Y + 13, 2, 2, CREAM);
+    }; }
+    function mole(asleep) { return function (X, Y) {
+      px(X + 2, Y + 5, 12, 9, SLATE); px(X + 4, Y + 3, 8, 3, SLATE);
+      px(X + 1, Y + 11, 3, 3, CREAM); px(X + 12, Y + 11, 3, 3, CREAM); px(X + 7, Y + 8, 2, 2, "#e8a0a0");
+      if (asleep) { px(X + 4, Y + 6, 3, 1, INK); px(X + 9, Y + 6, 3, 1, INK); px(X + 13, Y + 1, 2, 2, "#fff"); }
+      else { px(X + 5, Y + 6, 1, 1, "#fff"); px(X + 10, Y + 6, 1, 1, "#fff"); }
+    }; }
+    function dig(k) { return function (X, Y) { px(X + 3 + k, Y + 9, 10, 4, TERRA); px(X + 5 - k, Y + 7, 6, 2, "#c97a4e"); px(X + 7, Y + 5 + k, 2, 2, "#c97a4e"); }; }
+    function shroom(gold) { return function (X, Y) {
+      var cap = gold ? GOLD : "#d9d2c0";
+      px(X + 4, Y + 5, 8, 4, cap); px(X + 5, Y + 4, 6, 1, cap); px(X + 7, Y + 9, 2, 4, CREAM);
+      if (!gold) { px(X + 5, Y + 6, 1, 1, TERRA); px(X + 9, Y + 7, 1, 1, TERRA); }
+    }; }
+    cell("goblin0", goblin(0)); cell("goblin1", goblin(1));
+    cell("mole", mole(false)); cell("sleep", mole(true)); cell("dig0", dig(0)); cell("dig1", dig(1));
+    cell("shroom", shroom(false)); cell("gold", shroom(true));
+    cell("dot", function (X, Y) { px(X, Y, 2, 2, "#fff"); });   art.add("spark", 0, 128 - 128, 16, 2, 2);
+    cell("mark", function (X, Y) { px(X + 1, Y, 3, 5, "#fff"); px(X, Y + 1, 5, 3, "#fff"); });   art.add("pip", 0, 16, 16, 5, 5);
+    art.refresh();
+  }
+
+  var gob, moles = [], shrooms = [], pips = [], sparks, dust, bar, cam;
+  function pool(list, i, frame, depth) {
+    if (!list[i]) list[i] = scene.add.image(0, 0, "art", frame).setOrigin(0).setDepth(depth);
+    return list[i].setVisible(true);
+  }
+  function hideFrom(list, i) { for (; i < list.length; i++) list[i].setVisible(false); }
+
+  function sync() {
+    if (!S) return;
+    var i, s, m, g = S.g, t = S.t, v = cam.worldView, cxm, cym, sx, sy, n = 0;
+    gob.setPosition(Math.round((g.x + g.dx * g.p) * T), Math.round((g.y + g.dy * g.p) * T));
+    gob.setFrame((g.dx || g.dy) && Math.floor(t * 10) % 2 ? "goblin1" : "goblin0");
+    if (g.dx) gob.setFlipX(g.dx < 0);
+    for (i = 0; i < S.shrooms.length; i++) {
+      s = S.shrooms[i];
+      pool(shrooms, i, "shroom", 1).setFrame(s.gold ? "gold" : "shroom").setPosition(s.x * T, s.y * T - (s.gold && Math.floor(t * 6) % 2 ? 1 : 0));
+      /* a mushroom outside the view gets a pip on the edge of the screen that points to it */
+      cxm = s.x * T + 8; cym = s.y * T + 8;
+      if (cxm < v.x || cxm > v.right || cym < v.y || cym > v.bottom) {
+        sx = Math.max(2, Math.min(VIEW - 7, Math.round(cxm - v.x) - 2)); sy = Math.max(2, Math.min(VIEW - 7, Math.round(cym - v.y) - 2));
+        pool(pips, n, "pip", 10).setScrollFactor(0).setPosition(sx, sy).setTint(s.gold ? 0xEBBC5C : 0xd9d2c0); n += 1;
+      }
+    }
+    hideFrom(shrooms, S.shrooms.length);
+    for (i = 0; i < S.moles.length; i++) {
+      m = S.moles[i];
+      /* a mole outside the view gets a red pip too: nothing may bite from where you cannot look */
+      cxm = (m.x + m.dx * m.p) * T + 8; cym = (m.y + m.dy * m.p) * T + 8;
+      if (cxm < v.x || cxm > v.right || cym < v.y || cym > v.bottom) {
+        sx = Math.max(2, Math.min(VIEW - 7, Math.round(cxm - v.x) - 2)); sy = Math.max(2, Math.min(VIEW - 7, Math.round(cym - v.y) - 2));
+        pool(pips, n, "pip", 10).setScrollFactor(0).setPosition(sx, sy).setTint(0xe0523f); n += 1;
+      }
+      pool(moles, i, "mole", 2).setPosition(Math.round((m.x + m.dx * m.p) * T), Math.round((m.y + m.dy * m.p) * T))
+        .setFrame(m.dig > 0 ? (Math.floor(t * 14) % 2 ? "dig1" : "dig0") : S.sleep > 0 ? "sleep" : "mole");
+    }
+    hideFrom(moles, S.moles.length);
+    hideFrom(pips, n);
+    bar.setVisible(S.sleep > 0); bar.width = Math.round(VIEW * S.sleep / SLEEP_SECONDS);
+  }
+
+  function show(title, line, button) {
+    veil.querySelector("h1").textContent = title;
+    veil.querySelector("p").innerHTML = line;
+    goBtn.textContent = button;
+    veil.classList.remove("hidden");
+  }
+  function start() {
+    if (!scene) return;
+    runs += 1;
+    S = makeGame((Date.now() & 0x7fffffff) ^ (runs * 7919));
+    playing = true; acc = 0;
+    elScore.textContent = "0"; veil.classList.add("hidden"); hint.textContent = "";
+    cam.centerOn(S.g.x * T + 8, S.g.y * T + 8);
+    beep(440, 0.08, "square", 0.04);
+  }
+  function end() {
+    playing = false;
+    var rec = S.score > best;
+    if (rec) { best = S.score; try { localStorage.setItem("terrier_best", String(best)); } catch (e) {} }
+    elBest.textContent = "record " + best;
+    beep(160, 0.35, "sawtooth", 0.06);
+    cam.shake(260, 0.02);
+    setTimeout(function () {
+      show("ATTRAPÉ !", (S.score === 0 ? "Aucun champignon." : S.score + " champignon" + (S.score > 1 ? "s" : "") + ".") + (rec && S.score > 0 ? "<br />Nouveau record !" : ""), "ENCORE");
+    }, 450);
+  }
+
+  function create() {
+    scene = this; cam = scene.cameras.main;
+    paint(scene);
+    scene.add.image(0, 0, "map").setOrigin(0).setDepth(0);
+    gob = scene.add.image(START.x * T, START.y * T, "art", "goblin0").setOrigin(0).setDepth(3);
+    sparks = scene.add.particles(0, 0, "art", { frame: "spark", speed: { min: 20, max: 60 }, lifespan: 260, tint: 0xEBBC5C, emitting: false }).setDepth(4);
+    dust = scene.add.particles(0, 0, "art", { frame: "spark", speed: { min: 10, max: 35 }, lifespan: 420, tint: 0xc97a4e, emitting: false }).setDepth(4);
+    bar = scene.add.rectangle(0, VIEW - 4, VIEW, 4, 0xEBBC5C).setOrigin(0).setScrollFactor(0).setDepth(10).setVisible(false);
+    cam.setBounds(0, 0, W * T, H * T);
+    cam.startFollow(gob, true, 0.18, 0.18, -8, -8);
+    cam.centerOn(START.x * T + 8, START.y * T + 8);
+  }
+  function update(time, delta) {
+    if (playing) {
+      acc += Math.min(0.1, delta / 1000);
+      while (acc >= STEP && !S.over) {
+        var gx = S.g.x, gy = S.g.y;
+        tick(S, STEP); acc -= STEP;
+        for (var i = 0; i < S.events.length; i++) {
+          var e = S.events[i];
+          if (e === "pick") { beep(660 + 20 * Math.min(S.score, 30), 0.06, "square", 0.04); sparks.explode(6, S.g.x * T + 8, S.g.y * T + 8); }
+          else if (e === "gold") {
+            beep(880, 0.1, "triangle", 0.06); setTimeout(function () { beep(1320, 0.14, "triangle", 0.06); }, 90);
+            sparks.explode(16, S.g.x * T + 8, S.g.y * T + 8); cam.flash(160, 235, 188, 92);
+          }
+          else if (e === "mole") {
+            var m = S.moles[S.moles.length - 1];
+            beep(110, 0.3, "sawtooth", 0.05); cam.shake(180, 0.008); dust.explode(10, m.x * T + 8, m.y * T + 8);
+          }
+        }
+      }
+      elScore.textContent = String(S.score);
+      if (S.over) end();
+    }
+    sync();
+  }
+
+  /* PIXEL-PERFECT: one game pixel is shown as the biggest whole number of real screen pixels that fits */
+  function fit() {
+    var dpr = window.devicePixelRatio || 1;
+    var room = Math.min(window.innerWidth - 24, window.innerHeight - 170, 640);
+    var k = Math.max(1, Math.floor(room * dpr / VIEW));
+    var css = VIEW * k / dpr;
+    stage.style.width = css + "px"; stage.style.height = css + "px";
+    hud.style.width = (css + 8) + "px";
+    if (game) { game.scale.setZoom(k / dpr); game.canvas.style.width = css + "px"; game.canvas.style.height = css + "px"; }
+    return k;
+  }
+  fit();
+  game = new Phaser.Game({
+    type: Phaser.AUTO, parent: "stage", width: VIEW, height: VIEW, backgroundColor: INK,
+    pixelArt: true, banner: false, audio: { noAudio: true },
+    scale: { mode: Phaser.Scale.NONE },
+    scene: { create: create, update: update }
+  });
+  game.events.once(Phaser.Core.Events.READY, function () { stage.insertBefore(game.canvas, veil); fit(); });
+  window.addEventListener("resize", fit);
+
+  function dir(dx, dy) { if (S && playing) setDir(S, dx, dy); }
+  window.addEventListener("keydown", function (e) {
+    var k = e.key;
+    if (k === "ArrowLeft" || k === "a" || k === "q") dir(-1, 0);
+    else if (k === "ArrowRight" || k === "d") dir(1, 0);
+    else if (k === "ArrowUp" || k === "w" || k === "z") dir(0, -1);
+    else if (k === "ArrowDown" || k === "s") dir(0, 1);
+    else if ((k === " " || k === "Enter") && !playing) start();
+    else return;
+    e.preventDefault();
+  });
+  var sx0 = 0, sy0 = 0, down = false;
+  function pt(e) { var t = e.touches ? e.touches[0] : e; return [t.clientX, t.clientY]; }
+  function onDown(e) { var p = pt(e); sx0 = p[0]; sy0 = p[1]; down = true; }
+  function onMove(e) {
+    if (!down) return;
+    var p = pt(e), dx = p[0] - sx0, dy = p[1] - sy0;
+    if (Math.abs(dx) < 14 && Math.abs(dy) < 14) return;
+    if (Math.abs(dx) > Math.abs(dy)) dir(dx > 0 ? 1 : -1, 0); else dir(0, dy > 0 ? 1 : -1);
+    sx0 = p[0]; sy0 = p[1];                     /* keep the thumb down and steer again without lifting */
+    if (e.cancelable) e.preventDefault();
+  }
+  function onUp() { down = false; }
+  document.addEventListener("touchstart", onDown, { passive: true });
+  document.addEventListener("touchmove", onMove, { passive: false });
+  document.addEventListener("touchend", onUp);
+  document.addEventListener("mousedown", onDown);
+  document.addEventListener("mousemove", onMove);
+  document.addEventListener("mouseup", onUp);
+  goBtn.addEventListener("click", start);
+
+  window.TERRIER_DEBUG = { fit: fit, state: function () { return S; }, playing: function () { return playing; }, game: function () { return game; } };
+})();
+</script>
+</body>
+</html>
