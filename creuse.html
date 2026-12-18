@@ -1,0 +1,297 @@
+<!doctype html>
+<!--
+  CREUSE TON TERRIER — a trial for the Goblin Warren: dig the warren yourself, seen in cutaway.
+  authority=false · claim=NO_CLAIM · non-sovereign · TRIAL, not canon.
+
+  Why this file exists: on 2026-12-18 the witness said of the learning goblin
+  "je regarde sans jouer", then pasted cutaway pictures of a village with rooms dug
+  underneath, and chose "Construis le terrier". Here the hand acts all the time:
+  you drag a finger through the earth and it digs. Three dug tiles side by side
+  become a room, and a goblin moves in. Nothing else.
+
+  Never punish: nothing collapses, nothing is lost, no score, no clock, no end.
+  The goblins follow one small rule written by hand (walk to a place, come home).
+  No language model is called.
+
+  A SEPARATE file. It touches no other game and no frozen file. No engine, no network,
+  no borrowed art: every pixel is drawn by the code below.
+
+  The rules live between the CREUSE-LOGIC markers: no DOM, no clock, no Math.random —
+  creuse-selftest.js extracts that zone and runs it under Node.
+-->
+<html lang="fr">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+<title>Creuse ton terrier</title>
+<style>
+  :root { --ink:#2B2118; --terra:#B5653B; --moss:#6A8245; --gold:#EBBC5C; --slate:#536C80; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; background: var(--ink); color: var(--gold);
+    font-family: "Courier New", ui-monospace, monospace; overflow: hidden; touch-action: none;
+    user-select: none; -webkit-user-select: none; }
+  #wrap { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 8px; }
+  #hint { font-size: 16px; line-height: 20px; height: 40px; max-width: 360px; color: #f3e6c8; text-align: center; display: flex; align-items: center; }
+  /* the board is sized by fit() to a WHOLE number of screen pixels per game pixel */
+  #stage { box-sizing: content-box; width: 176px; height: 220px; border: 4px solid var(--terra); }
+  canvas { width: 100%; height: 100%; display: block; image-rendering: pixelated; image-rendering: crisp-edges; background: var(--ink); }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="hint">Touche sous le trou. Creuse !</div>
+  <div id="stage"><canvas id="c" width="176" height="220"></canvas></div>
+</div>
+
+<script>
+/* ===== CREUSE-LOGIC-BEGIN — pure rules: no DOM, no clock, no Math.random ===== */
+var W = 11, H = 10, EX = 5, EY = 0, STEP = 14;
+var EARTH = 0, DUG = 1, ROCK = 2, GEM = 3;
+var KINDS = ["nid", "cuisine", "forge", "livres", "labo", "champi"];
+
+function h32(s) { var h = 2166136261; for (var i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return h >>> 0; }
+
+/* Rocks only ever sit where x and y are both odd: lone pillars, so no earth is ever walled off. */
+function makeGame(seed) {
+  seed = seed || "terrier";
+  var S = { seed: seed, tile: [], room: [], rooms: [], gobs: [], gems: 0, dug: 1, t: 0, events: [] };
+  for (var i = 0; i < W * H; i++) {
+    var x = i % W, y = Math.floor(i / W), r = h32(seed + ":" + i) % 100, v = EARTH;
+    if (x % 2 === 1 && y % 2 === 1 && r < 34) v = ROCK;
+    else if (y >= 1 && r >= 88) v = GEM;
+    S.tile.push(v); S.room.push(-1);
+  }
+  S.tile[EY * W + EX] = DUG;
+  return S;
+}
+function inside(x, y) { return x >= 0 && y >= 0 && x < W && y < H; }
+function at(S, x, y) { return inside(x, y) ? S.tile[y * W + x] : -1; }
+function nextToDug(S, x, y) { return at(S, x - 1, y) === DUG || at(S, x + 1, y) === DUG || at(S, x, y - 1) === DUG || at(S, x, y + 1) === DUG; }
+function canDig(S, x, y) { var t = at(S, x, y); return (t === EARTH || t === GEM) && nextToDug(S, x, y); }
+
+/* The one thing the hand does. Refusals cost nothing and say why. */
+function dig(S, x, y) {
+  var t = at(S, x, y);
+  if (t === -1 || t === DUG) return false;
+  if (t === ROCK) { S.events.push("rock"); return false; }
+  if (!nextToDug(S, x, y)) { S.events.push("far"); return false; }
+  S.tile[y * W + x] = DUG; S.dug++; S.events.push("dig");
+  if (t === GEM) { S.gems++; S.events.push("gem"); }
+  makeRoom(S, x, y);
+  return true;
+}
+/* Three dug tiles side by side, not yet part of a room, become one. */
+function makeRoom(S, x, y) {
+  function free(a) { return at(S, a, y) === DUG && S.room[y * W + a] === -1; }
+  var l = x, r = x;
+  while (free(l - 1)) l--;
+  while (free(r + 1)) r++;
+  if (r - l + 1 < 3) return;
+  var s = x <= l + 2 ? l : x - 2, id = S.rooms.length, kind = KINDS[id % KINDS.length];
+  for (var a = s; a < s + 3; a++) S.room[y * W + a] = id;
+  S.rooms.push({ id: id, x: s, y: y, kind: kind });
+  S.gobs.push({ id: id, x: s + 1, y: y, fx: s + 1, fy: y, hx: s + 1, hy: y, path: [], n: 0 });
+  S.events.push("room:" + kind);
+}
+/* shortest way through dug tiles; [] when there is none or we are there */
+function route(S, x0, y0, x1, y1) {
+  var from = [], q = [y0 * W + x0], goal = y1 * W + x1, i, c, k, n, D = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+  for (i = 0; i < W * H; i++) from.push(-2);
+  from[q[0]] = -1;
+  for (i = 0; i < q.length && from[goal] === -2; i++) {
+    c = q[i];
+    for (k = 0; k < 4; k++) {
+      var nx = c % W + D[k][0], ny = Math.floor(c / W) + D[k][1];
+      if (at(S, nx, ny) !== DUG) continue;
+      n = ny * W + nx; if (from[n] !== -2) continue;
+      from[n] = c; q.push(n);
+    }
+  }
+  var path = [];
+  if (from[goal] === -2) return path;
+  for (c = goal; from[c] !== -1; c = from[c]) path.push(c);
+  return path;   /* last element is the next step */
+}
+/* One tick. Every STEP ticks each goblin takes one step: out to some dug place, then home. */
+function tick(S) {
+  S.t++;
+  if (S.t % STEP !== 0) return;
+  var dugs = [], i;
+  for (i = 0; i < W * H; i++) if (S.tile[i] === DUG) dugs.push(i);
+  for (i = 0; i < S.gobs.length; i++) {
+    var g = S.gobs[i];
+    g.fx = g.x; g.fy = g.y;
+    if (!g.path.length) {
+      g.n++;
+      if (g.n % 6 !== 1) continue;                    /* stay a while where it is */
+      var home = (g.x === g.hx && g.y === g.hy), tx = g.hx, ty = g.hy;
+      if (home) { var d = dugs[h32(S.seed + "/" + g.id + "/" + g.n + "/" + S.dug) % dugs.length]; tx = d % W; ty = Math.floor(d / W); }
+      g.path = route(S, g.x, g.y, tx, ty);
+      if (!g.path.length) continue;
+    }
+    var c = g.path.pop(); g.x = c % W; g.y = Math.floor(c / W);
+  }
+}
+/* ===== CREUSE-LOGIC-END ===== */
+
+(function () {
+  "use strict";
+  var INK = "#2B2118", TERRA = "#B5653B", MOSS = "#6A8245", GOLD = "#EBBC5C", SLATE = "#536C80";
+  var SOIL = "#6b4a30", SOIL2 = "#5b3d27", HOLE = "#34271c", WALL = "#43301f", SKIN = "#8fae5a", GREY = "#8a8a84";
+  var T = 16, TOP = 32, BH = TOP + H * T;
+  var cv = document.getElementById("c"), cx = cv.getContext("2d"), stage = document.getElementById("stage"), hint = document.getElementById("hint");
+  var S = makeGame(), clock = 0, acc = 0, last = 0, bits = [], kindsSeen = {}, saidDrag = false, saidRow = false, saidAll = false, holdUntil = 0;
+  var NAME = { nid: "le nid", cuisine: "la cuisine", forge: "la forge", livres: "la bibliothèque", labo: "le labo", champi: "la champignonnière" };
+
+  function px(x, y, w, h, c) { cx.fillStyle = c; cx.fillRect(Math.round(x), Math.round(y), w, h); }
+  function say(t, hold) { hint.textContent = t; holdUntil = clock + (hold || 0); }
+  var ac = null;
+  function beep(f, dur, type, vol, when) {
+    try {
+      ac = ac || new (window.AudioContext || window.webkitAudioContext)();
+      var o = ac.createOscillator(), g = ac.createGain(), t0 = ac.currentTime + (when || 0);
+      o.type = type || "square"; o.frequency.value = f; g.gain.setValueAtTime(vol || 0.05, t0);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+      o.connect(g); g.connect(ac.destination); o.start(t0); o.stop(t0 + dur);
+    } catch (e) {}
+  }
+
+  /* ---------- drawing ---------- */
+  function surface() {
+    px(0, 0, 176, 22, SLATE); px(0, 16, 176, 6, "#6f8798");
+    px(0, 22, 176, 10, MOSS); px(0, 30, 176, 2, "#557038");
+    var i, x;
+    for (i = 0; i < 5; i++) { x = [4, 58, 108, 150, 166][i]; px(x + 2, 14, 2, 9, SOIL2); px(x, 6, 6, 9, "#4d6a35"); px(x + 1, 3, 4, 4, "#4d6a35"); }
+    house(18, TERRA); house(124, GOLD);
+    px(EX * T + 1, 24, 14, 8, HOLE); px(EX * T, 23, 16, 2, SOIL2); px(EX * T, 23, 2, 9, SOIL2); px(EX * T + 14, 23, 2, 9, SOIL2);
+  }
+  function house(x, roof) {
+    px(x, 13, 22, 11, "#e6d6b0"); px(x - 2, 8, 26, 6, roof); px(x + 1, 5, 20, 4, roof);
+    px(x + 9, 17, 5, 7, SOIL2); px(x + 3, 16, 3, 3, SLATE); px(x + 16, 16, 3, 3, SLATE); px(x + 17, 1, 3, 5, GREY);
+  }
+  function earth(x, y, t, lit) {
+    var X = x * T, Y = TOP + y * T, r = h32("e" + x + "," + y);
+    px(X, Y, T, T, (x + y) % 2 ? SOIL : "#664630");
+    px(X + r % 13, Y + (r >> 4) % 13, 2, 1, SOIL2); px(X + (r >> 8) % 13, Y + (r >> 12) % 13, 1, 2, "#7d593c");
+    if (t === ROCK) { px(X + 2, Y + 3, 12, 11, GREY); px(X + 4, Y + 2, 8, 1, GREY); px(X + 2, Y + 11, 12, 3, "#6d6d68"); px(X + 5, Y + 5, 3, 2, "#a5a59e"); }
+    if (t === GEM && Math.floor(clock * 2 + r % 7) % 5 === 0) { px(X + 7, Y + 6, 2, 4, "#fff6d8"); px(X + 6, Y + 7, 4, 2, "#fff6d8"); }
+    if (lit) { var a = Math.floor(clock * 3) % 2 ? "#f3e6c8" : GOLD; px(X + 1, Y + 1, 3, 1, a); px(X + 1, Y + 1, 1, 3, a); px(X + 12, Y + 14, 3, 1, a); px(X + 14, Y + 12, 1, 3, a); }
+  }
+  function tunnel(x, y) {
+    var X = x * T, Y = TOP + y * T, up = at(S, x, y - 1) === DUG || (x === EX && y === 0), dn = at(S, x, y + 1) === DUG;
+    px(X, Y, T, T, HOLE);
+    if (at(S, x - 1, y) !== DUG) px(X, Y, 1, T, INK);
+    if (at(S, x + 1, y) !== DUG) px(X + 15, Y, 1, T, INK);
+    if (!up) px(X, Y, T, 1, INK);
+    if (!dn) px(X, Y + 14, T, 2, "#4a3626");
+    if (up || dn) { px(X + 5, Y, 1, T, TERRA); px(X + 10, Y, 1, T, TERRA); for (var k = 2; k < T; k += 4) px(X + 5, Y + k, 6, 1, TERRA); }
+  }
+  function room(R) {
+    var X = R.x * T, Y = TOP + R.y * T, f = Math.floor(clock * 6) % 2, k;
+    px(X, Y, 48, 16, WALL); px(X, Y + 14, 48, 2, SOIL); px(X, Y, 48, 1, INK);
+    if (R.kind === "nid") { px(X + 12, Y + 10, 24, 4, GOLD); px(X + 15, Y + 8, 18, 2, "#c99a45"); px(X + 41, Y + 2, 3, 4, GOLD); px(X + 42, Y + 1, 1, 1, TERRA); px(X + 4, Y + 11, 3, 3, "#e6d6b0"); px(X + 3, Y + 9, 5, 2, TERRA); }
+    if (R.kind === "cuisine") { px(X + 3, Y + 4, 13, 10, GREY); px(X + 6, Y + 8, 7, 6, INK); px(X + 7, Y + 10 - f, 5, 4 + f, f ? GOLD : TERRA); px(X + 22, Y + 8, 9, 6, INK); px(X + 21, Y + 7, 11, 1, GREY); px(X + 35, Y + 9, 10, 2, TERRA); px(X + 36, Y + 11, 1, 3, TERRA); px(X + 43, Y + 11, 1, 3, TERRA); px(X + 38, Y + 7, 3, 2, GOLD); }
+    if (R.kind === "forge") { px(X + 31, Y + 3, 14, 11, GREY); px(X + 34, Y + 7, 8, 7, INK); px(X + 35, Y + 10 - f, 6, 4 + f, f ? GOLD : TERRA); px(X + 9, Y + 9, 12, 2, SLATE); px(X + 13, Y + 11, 4, 3, SLATE); if (f) px(X + 23, Y + 6, 1, 1, GOLD); px(X + 3, Y + 3, 1, 7, GREY); px(X + 6, Y + 3, 1, 5, GREY); }
+    if (R.kind === "livres") { px(X + 2, Y + 2, 23, 12, SOIL); for (k = 0; k < 7; k++) { px(X + 3 + k * 3, Y + 3, 2, 4, [TERRA, GOLD, MOSS, SLATE][k % 4]); px(X + 3 + k * 3, Y + 9, 2, 4, [SLATE, TERRA, GOLD, MOSS][k % 4]); } px(X + 31, Y + 9, 13, 2, TERRA); px(X + 32, Y + 11, 1, 3, TERRA); px(X + 42, Y + 11, 1, 3, TERRA); px(X + 35, Y + 7, 5, 2, "#f3e6c8"); }
+    if (R.kind === "labo") { px(X + 4, Y + 10, 40, 2, SOIL); px(X + 6, Y + 12, 1, 2, SOIL); px(X + 41, Y + 12, 1, 2, SOIL); px(X + 9, Y + 5, 3, 5, MOSS); px(X + 10, Y + 3, 1, 2, "#f3e6c8"); px(X + 18, Y + 6, 5, 4, SLATE); px(X + 20, Y + 4, 1, 2, "#f3e6c8"); px(X + 29, Y + 4, 3, 6, GOLD); px(X + 37, Y + 7, 4, 3, TERRA); if (f) { px(X + 10, Y + 1, 1, 1, MOSS); px(X + 30, Y + 2, 1, 1, GOLD); } }
+    if (R.kind === "champi") { for (k = 0; k < 4; k++) { var mx = X + 5 + k * 11, mh = 3 + (k * 5) % 4; px(mx + 2, Y + 14 - mh, 2, mh, "#e6d6b0"); px(mx, Y + 11 - mh, 6, 3, k % 2 ? GOLD : TERRA); px(mx + 1, Y + 10 - mh, 4, 1, k % 2 ? GOLD : TERRA); px(mx + 1, Y + 12 - mh, 1, 1, "#fff6d8"); } }
+  }
+  function goblin(g) {
+    var k = (S.t % STEP) / STEP, X = (g.fx + (g.x - g.fx) * k) * T, Y = TOP + (g.fy + (g.y - g.fy) * k) * T;
+    var moving = g.fx !== g.x || g.fy !== g.y, b = moving ? Math.floor(clock * 8) % 2 : 0;
+    px(X + 2, Y + 4 - b, 2, 2, SKIN); px(X + 12, Y + 4 - b, 2, 2, SKIN);
+    px(X + 4, Y + 2 - b, 8, 6, SKIN); px(X + 6, Y + 4 - b, 1, 2, INK); px(X + 9, Y + 4 - b, 1, 2, INK);
+    px(X + 5, Y + 8 - b, 6, 5, TERRA); px(X + 5, Y + 13, 2, 1, SKIN); px(X + 9, Y + 13 - b, 2, 1, SKIN);
+  }
+  function icon(kind, X, Y) {
+    px(X, Y, 12, 12, WALL);
+    if (kind === "nid") { px(X + 2, Y + 7, 8, 3, GOLD); px(X + 4, Y + 5, 4, 2, "#c99a45"); }
+    if (kind === "cuisine") { px(X + 3, Y + 5, 6, 5, GREY); px(X + 2, Y + 4, 8, 1, GREY); px(X + 5, Y + 2, 2, 2, "#f3e6c8"); }
+    if (kind === "forge") { px(X + 2, Y + 5, 8, 2, SLATE); px(X + 5, Y + 7, 3, 3, SLATE); px(X + 8, Y + 2, 2, 2, GOLD); }
+    if (kind === "livres") { px(X + 2, Y + 3, 2, 7, TERRA); px(X + 5, Y + 3, 2, 7, GOLD); px(X + 8, Y + 3, 2, 7, MOSS); }
+    if (kind === "labo") { px(X + 5, Y + 2, 2, 3, "#f3e6c8"); px(X + 3, Y + 5, 6, 5, MOSS); }
+    if (kind === "champi") { px(X + 5, Y + 6, 2, 4, "#e6d6b0"); px(X + 2, Y + 3, 8, 3, TERRA); px(X + 4, Y + 4, 1, 1, "#fff6d8"); }
+  }
+  function draw() {
+    var x, y, i, t;
+    surface();
+    for (y = 0; y < H; y++) for (x = 0; x < W; x++) {
+      t = at(S, x, y);
+      if (t === DUG) { if (S.room[y * W + x] === -1) tunnel(x, y); }
+      else earth(x, y, t, !S.rooms.length && canDig(S, x, y));   /* marks only until the first room */
+    }
+    for (i = 0; i < S.rooms.length; i++) room(S.rooms[i]);
+    if (S.dug === 1) { var b = (Math.floor(clock * 4) % 2) * 2, AX = EX * T, AY = TOP + T;   /* a bouncing arrow: touch here */
+      px(AX + 5, AY + 14 - b, 6, 5, GOLD); px(AX + 2, AY + 12 - b, 12, 2, GOLD); px(AX + 4, AY + 10 - b, 8, 2, GOLD); px(AX + 6, AY + 8 - b, 4, 2, GOLD); }
+    for (i = 0; i < S.gobs.length; i++) goblin(S.gobs[i]);
+    for (i = 0; i < bits.length; i++) px(bits[i].x, bits[i].y, 2, 2, bits[i].c);
+    px(0, BH, 176, 220 - BH, INK); px(0, BH, 176, 1, TERRA);
+    for (i = 0; i < KINDS.length; i++) if (kindsSeen[KINDS[i]]) icon(KINDS[i], 6 + i * 16, BH + 3);
+    for (i = 0; i < S.gems && i < 20; i++) { px(8 + i * 8, BH + 19, 2, 6, "#fff6d8"); px(6 + i * 8, BH + 21, 6, 2, "#fff6d8"); px(8 + i * 8, BH + 21, 2, 2, GOLD); }
+  }
+
+  /* ---------- what happened ---------- */
+  function puff(x, y, c) { for (var k = 0; k < 6; k++) bits.push({ x: x * T + 8, y: TOP + y * T + 8, vx: ((k * 37) % 9 - 4) * 9, vy: -30 - (k * 13) % 40, life: 0.45, c: c }); }
+  function onEvents(x, y, tap) {
+    for (var i = 0; i < S.events.length; i++) {
+      var e = S.events[i];
+      if (e === "dig") { puff(x, y, SOIL); beep(150 + (S.dug * 23) % 90, 0.05, "square", 0.03);
+        if (clock >= holdUntil) {
+          if (!saidDrag) { saidDrag = true; say("Glisse ton doigt pour creuser."); }
+          else if (!S.rooms.length && S.dug >= 4 && !saidRow) { saidRow = true; say("Creuse trois cases côte à côte."); }
+        } }
+      if (e === "gem") { puff(x, y, GOLD); beep(880, 0.08, "triangle", 0.05); beep(1320, 0.12, "triangle", 0.05, 0.08); say("Un cristal !", 1.5); }
+      if (e === "rock" && tap) { beep(110, 0.06, "square", 0.03); say("Un rocher. Passe à côté.", 1.5); }
+      if (e === "far" && tap) { beep(140, 0.05, "square", 0.02); say("Trop loin. Creuse à côté d'un tunnel.", 1.5); }
+      if (e.indexOf("room:") === 0) {
+        var k = e.slice(5), isNew = !kindsSeen[k]; kindsSeen[k] = true;
+        beep(523, 0.1, "triangle", 0.06); beep(659, 0.1, "triangle", 0.06, 0.1); beep(784, 0.18, "triangle", 0.06, 0.2);
+        var all = true; for (var j = 0; j < KINDS.length; j++) if (!kindsSeen[KINDS[j]]) all = false;
+        if (all && !saidAll) { saidAll = true; say("Six salles ! Ton terrier vit. Creuse encore si tu veux.", 4); }
+        else say((isNew ? "Une salle : " + NAME[k] + " ! " : "Encore une salle ! ") + "Un gobelin s'installe.", 3);
+      }
+    }
+    S.events.length = 0;
+  }
+
+  /* ---------- the hand ---------- */
+  var down = false, lx = 0, ly = 0, lastTile = -1;
+  function where(ev) { var r = cv.getBoundingClientRect(); return [(ev.clientX - r.left) * 176 / r.width, (ev.clientY - r.top) * 220 / r.height]; }
+  function touch(gx, gy, tap) {
+    var x = Math.floor(gx / T), y = Math.floor((gy - TOP) / T);
+    if (gy < TOP || !inside(x, y)) { lastTile = -1; return; }
+    if (y * W + x === lastTile && !tap) return;
+    lastTile = y * W + x;
+    dig(S, x, y); onEvents(x, y, tap);
+  }
+  cv.addEventListener("pointerdown", function (ev) { ev.preventDefault(); down = true; var p = where(ev); lx = p[0]; ly = p[1]; lastTile = -1; touch(lx, ly, true); try { cv.setPointerCapture(ev.pointerId); } catch (e) {} });
+  cv.addEventListener("pointermove", function (ev) {
+    if (!down) return;
+    var p = where(ev), dx = p[0] - lx, dy = p[1] - ly, n = Math.max(1, Math.ceil(Math.max(Math.abs(dx), Math.abs(dy)) / 4));
+    for (var k = 1; k <= n; k++) touch(lx + dx * k / n, ly + dy * k / n, false);   /* a fast finger skips no tile */
+    lx = p[0]; ly = p[1];
+  });
+  function up() { down = false; }
+  cv.addEventListener("pointerup", up); cv.addEventListener("pointercancel", up);
+
+  /* ---------- time ---------- */
+  function frame(now) {
+    var dt = Math.min(0.05, (now - last) / 1000 || 0); last = now; clock += dt; acc += dt;
+    while (acc >= 1 / 60) { tick(S); acc -= 1 / 60; }
+    for (var i = bits.length - 1; i >= 0; i--) { var p = bits[i]; p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 220 * dt; p.life -= dt; if (p.life <= 0) bits.splice(i, 1); }
+    draw();
+    requestAnimationFrame(frame);
+  }
+  function fit() {
+    var dpr = window.devicePixelRatio || 1;
+    var k = Math.max(1, Math.floor(Math.min((window.innerWidth - 24) * dpr / 176, (window.innerHeight - 80) * dpr / 220)));
+    stage.style.width = (176 * k / dpr) + "px"; stage.style.height = (220 * k / dpr) + "px";
+    return k;
+  }
+  window.addEventListener("resize", fit); fit();
+  window.CREUSE_DEBUG = { fit: fit, state: function () { return S; }, dig: function (x, y) { var ok = dig(S, x, y); onEvents(x, y, true); return ok; } };
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
