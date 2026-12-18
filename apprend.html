@@ -46,7 +46,7 @@
 </head>
 <body>
 <div id="wrap">
-  <div id="hint">Pose un champignon.</div>
+  <div id="hint">Le gobelin veut le champignon. Regarde !</div>
   <div id="stage"><canvas id="c" width="176" height="220"></canvas></div>
   <div id="bar">
     <button id="head">SA TÊTE</button>
@@ -242,7 +242,8 @@ function tick(S, dt) {
   var S = makeGame(), last = 0, acc = 0, STEP = 1 / 60, clock = 0, parts = [], ground = null;
   var headView = false, pudMode = false, fresh = {}, flash = {}, placed = false, saidAt = -9;
   var NAME = { eyes: "des yeux", note: "un carnet", map: "une carte" };
-  var GIVE = { eyes: "Donne-lui des yeux !", note: "Donne-lui un carnet !", map: "Donne-lui une carte !" };
+  var GIVE = { eyes: "Touche l'œil qui clignote.", note: "Touche le carnet qui clignote.", map: "Touche la carte qui clignote." };
+  var GAVE = { eyes: "Il voit ! Regarde-le.", note: "Il a un carnet : il se souvient.", map: "Il a une carte : il prévoit." }, everEyes = false;
   var TXT = {
     plouf: "Plouf ! Il ne voit rien.",
     rond: "Il tourne en rond : il oublie tout.",
@@ -377,12 +378,14 @@ function tick(S, dt) {
     px(0, BH, BW, 44, INK); px(0, BH, BW, 1, TERRA);
     for (k = 0; k < 3; k++) {
       var a = ABILITIES[k]; X = slotX(k); Y = BH + 5;
-      if (!S.own[a]) { px(X, Y, 16, 16, "#3a2d22"); px(X + 4, Y + 8, 8, 6, "#5a4a3a"); px(X + 5, Y + 4, 6, 1, "#5a4a3a"); px(X + 5, Y + 5, 1, 3, "#5a4a3a"); px(X + 10, Y + 5, 1, 3, "#5a4a3a"); px(X + 7, Y + 10, 2, 2, "#3a2d22"); continue; }
+      if (!S.own[a]) continue;
       var blink = fresh[a] && Math.floor(clock * 5) % 2;
       px(X - 3, Y - 3, 22, 22, blink ? "#fff" : S.on[a] ? GOLD : TERRA_D);
       px(X, Y, 16, 16, S.on[a] ? MOSS : "#3a2d22");
       if (k === 0) iconEye(X, Y); else if (k === 1) iconNote(X, Y); else iconMap(X, Y);
-      if (!S.on[a]) px(X, Y, 16, 16, "rgba(43,33,24,.6)");
+      if (!S.on[a] && !fresh[a]) px(X, Y, 16, 16, "rgba(43,33,24,.6)");
+      if (fresh[a]) { var b = (Math.floor(clock * 4) % 2) * 2;      /* a bouncing arrow: touch this */
+        px(X + 5, Y - 17 + b, 6, 5, GOLD); px(X + 2, Y - 12 + b, 12, 2, GOLD); px(X + 4, Y - 10 + b, 8, 2, GOLD); px(X + 6, Y - 8 + b, 4, 2, GOLD); }
     }
     /* seven stars: what you have found out */
     for (k = 0; k < FINDS.length; k++) {
@@ -390,7 +393,7 @@ function tick(S, dt) {
       if (S.found[FINDS[k]]) {
         var c = flash[FINDS[k]] && clock - flash[FINDS[k]] < 1.4 && Math.floor(clock * 10) % 2 ? "#fff" : GOLD;
         px(X + 5, Y + 1, 2, 10, c); px(X + 1, Y + 5, 10, 2, c); px(X + 3, Y + 3, 6, 6, c); px(X + 5, Y + 5, 2, 2, "#fff3c4");
-      } else { px(X + 2, Y + 2, 8, 8, "#3a2d22"); px(X + 5, Y + 5, 2, 2, "#5a4a3a"); }
+      }
     }
   }
 
@@ -422,9 +425,12 @@ function tick(S, dt) {
       }
       else if (e.indexOf("unlock:") === 0) { k = e.slice(7); fresh[k] = true; if (k === "map") bPud.className = pudMode ? "on" : ""; }
     }
-    for (i = 0; i < S.events.length; i++) if (S.events[i] === "deliver" && !said) { k = nudge(); if (k) say(k); }
+    for (i = 0; i < S.events.length; i++) if (S.events[i] === "deliver") {
+      if (!said) { k = nudge(); if (k) say(k); }
+      setTimeout(function () { if (S.mush < 0 && !fresh.eyes && !fresh.note && !fresh.map) say("Touche l'herbe : pose un autre champignon."); }, 3500);
+    }
     for (i = 0; i < S.events.length; i++) if (S.events[i].indexOf("unlock:") === 0) {       /* the new ability is offered, not imposed */
-      k = S.events[i].slice(7); (function (k, base) { setTimeout(function () { if (fresh[k]) say(base + " " + GIVE[k]); }, 1500); })(k, hint.textContent.split(" Donne")[0]);
+      k = S.events[i].slice(7); (function (k, base) { setTimeout(function () { if (fresh[k]) say(base + " " + GIVE[k]); }, 1500); })(k, hint.textContent.split(" Touche")[0]);
     }
     S.events.length = 0;
   }
@@ -435,16 +441,18 @@ function tick(S, dt) {
     var dt = Math.min(0.1, (now - last) / 1000); last = now; clock += dt; acc += dt;
     while (acc >= STEP) { tick(S, STEP); acc -= STEP; onEvents(); }
     for (var j = parts.length - 1; j >= 0; j--) { var p = parts[j]; p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 140 * dt; p.life -= dt; if (p.life <= 0) parts.splice(j, 1); }
+    bHead.style.visibility = everEyes ? "" : "hidden"; bForget.style.visibility = S.on.note || S.found.appris ? "" : "hidden"; bPud.style.visibility = S.own.map ? "" : "hidden";
     draw();
   }
 
   /* ---- fingers ---- */
   function tapAbility(k) {
     var a = ABILITIES[k];
-    if (!S.own[a]) { say("Pas encore. Regarde-le d'abord rater."); beep(140, 0.06, "square", 0.03); return; }
+    if (!S.own[a]) return;
     setAbility(S, a, !S.on[a]); fresh[a] = false;
     beep(S.on[a] ? 620 : 300, 0.07, "triangle", 0.05);
-    say((a === "eyes" ? "Ses yeux : " : a === "note" ? "Son carnet : " : "Sa carte : ") + (S.on[a] ? "oui." : "non."));
+    if (a === "eyes" && S.on[a]) everEyes = true;
+    say((S.on[a] ? GAVE[a] : (a === "eyes" ? "Plus d'yeux." : a === "note" ? "Plus de carnet." : "Plus de carte.")) + (S.mush < 0 ? " Touche l'herbe : pose un champignon." : ""));
     onEvents();
   }
   cv.addEventListener("pointerdown", function (e) {
@@ -477,6 +485,7 @@ function tick(S, dt) {
     return k;
   }
   window.addEventListener("resize", fit); fit();
+  placeMushroom(S, 5, 0); placed = true; S.events.length = 0;   /* nothing to do to see the first try */
 
   window.APPREND_DEBUG = { fit: fit, state: function () { return S; }, head: setHead,
     place: function (x, y) { var r = placeMushroom(S, x, y); if (r) placed = true; return r; },
