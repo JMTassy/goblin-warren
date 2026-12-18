@@ -8,7 +8,7 @@ const html = fs.readFileSync(path.join(__dirname, process.argv[2] || "ile.html")
 const m = html.match(/\/\* ===== ILE-LOGIC-BEGIN[\s\S]*?\*\/([\s\S]*?)\/\* ===== ILE-LOGIC-END/);
 if (!m) { console.log("FAIL: logic markers not found"); process.exit(1); }
 const code = m[1];
-(0, eval)(code + "\n;globalThis.I={W,H,MAXH,DAY,NIGHT,POP_MAX,FINDS,makeIsland,tap,tick,replay,walkable,isLand,isNight,doors};");
+(0, eval)(code + "\n;globalThis.I={W,H,MAXH,DAY,NIGHT,POP_MAX,FINDS,PIECES,unlocked,makeIsland,tap,tick,replay,walkable,isLand,isNight,doors};");
 const I = globalThis.I, W = I.W, H = I.H;
 let pass = 0, fail = 0;
 function check(name, ok, detail) { (ok ? pass++ : fail++); console.log((ok ? "PASS " : "FAIL ") + name + " — " + detail); }
@@ -133,6 +133,55 @@ check("I1_rules_are_pure", !/Math\.random|Date\.|document\.|window\.|localStorag
   for (let i = 0; i < 300; i++) { I.tap(S, Math.floor(r() * W), Math.floor(r() * H), r() < 0.8 ? "put" : "del"); run(S, 0.1); }
   const R = I.replay(21, JSON.parse(JSON.stringify(S.log)));
   check("I9_island_is_seed_plus_taps", JSON.stringify([S.h, S.plank, S.kind, S.found]) === JSON.stringify([R.h, R.plank, R.kind, R.found]), S.log.length + " taps replayed: same blocks, same buildings, same finds");
+})();
+
+/* grows all eight things on an island, by the same small recipes as I4 */
+function growAll(S) {
+  const o = spots(S), p = (x, y) => I.tap(S, x, y, "put"), d = (x, y) => I.tap(S, x, y, "del");
+  const clear = () => { for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) while (d(x, y)) {} };
+  p(o.inland[0], o.inland[1]); clear();
+  for (let k = 0; k < 3; k++) p(o.row[0] + k, o.row[1]); clear();
+  p(o.square[0], o.square[1]); p(o.square[0] + 1, o.square[1]); p(o.square[0], o.square[1] + 1); p(o.square[0] + 1, o.square[1] + 1); clear();
+  for (let k = 0; k < 3; k++) p(o.inland[0], o.inland[1]); clear();
+  for (let k = 0; k < 3; k++) p(o.shore[0], o.shore[1]); clear();
+  for (const k of NB) p(o.plus[0] + k[0], o.plus[1] + k[1]); clear();
+  p(o.sea[0], o.sea[1]); clear();
+  return o;
+}
+
+/* I10: pieces open by finding things — shut before, open at the exact count, never shut again */
+(function () {
+  const S = I.makeIsland(7), o = spots(S); let early = 0, late = 0, reshut = 0;
+  const seen = {};
+  const probe = () => { for (const [name, need] of I.PIECES) { const open = I.unlocked(S, name); if (open && S.foundN < need) early++; if (!open && S.foundN >= need) late++; if (seen[name] && !open) reshut++; if (open) seen[name] = true; } };
+  const refused = I.tap(S, o.inland[0], o.inland[1], "arbre") === false && S.deco.every(v => v === 0) && S.log.length === 0;
+  probe(); growAll(S); probe();
+  const r = lcg(3);
+  for (let i = 0; i < 600; i++) { I.tap(S, Math.floor(r() * W), Math.floor(r() * H), r() < 0.5 ? "del" : "put"); probe(); }
+  const all = I.PIECES.every(q => I.unlocked(S, q[0]));
+  check("I10_pieces_open_by_finding_and_stay_open", refused && all && !early && !late && !reshut, "tree refused at 0 finds; all four open at " + S.foundN + "/8; " + early + " opened early, " + late + " opened late, " + reshut + " shut again in 600 wild taps");
+})();
+
+/* I11: each piece goes only where it belongs, nobody stands on one, and a saved island with pieces replays exactly */
+(function () {
+  const S = I.makeIsland(7), o = growAll(S); let wrong = 0, badStand = 0;
+  const names = I.PIECES.map(q => q[0]);
+  if (I.tap(S, o.sea[0], o.sea[1], "arbre") || I.tap(S, o.inland[0], o.inland[1], "barque")) wrong++;
+  const okTree = I.tap(S, o.inland[0], o.inland[1], "arbre"), twice = I.tap(S, o.inland[0], o.inland[1], "statue");
+  const okBoat = I.tap(S, o.sea[0], o.sea[1], "barque");
+  const gone = I.tap(S, o.inland[0], o.inland[1], "del") && S.deco[o.inland[1] * W + o.inland[0]] === 0 && S.h[o.inland[1] * W + o.inland[0]] === 0;
+  const r = lcg(41);
+  for (let i = 0; i < 500; i++) {
+    const x = Math.floor(r() * W), y = Math.floor(r() * H), c = r();
+    I.tap(S, x, y, c < 0.4 ? "put" : c < 0.5 ? "del" : names[Math.floor(r() * 4)]);
+    for (let k = 0; k < 20; k++) { I.tick(S, DT); for (const g of S.gob) if (!g.inside && (!I.walkable(S, g.x, g.y) || S.deco[g.y * W + g.x])) badStand++; }
+    for (let j = 0; j < W * H; j++) { const d = S.deco[j]; if (d && (S.h[j] > 0 || S.plank[j] || (d === 3) === (S.land[j] === 1))) wrong++; }
+  }
+  const placed = S.deco.filter(v => v).length, R = I.replay(7, JSON.parse(JSON.stringify(S.log)));
+  const same = JSON.stringify([S.h, S.plank, S.deco, S.kind, S.found]) === JSON.stringify([R.h, R.plank, R.deco, R.kind, R.found]);
+  const old = I.replay(7, [[1, o.inland[0], o.inland[1]], [0, o.inland[0], o.inland[1]], [1, o.sea[0], o.sea[1]]]);
+  check("I11_pieces_sit_where_they_belong_and_replay", okTree && !twice && okBoat && gone && wrong === 0 && badStand === 0 && same && placed > 0 && old.deco.every(v => v === 0) && old.foundN === 2,
+    placed + " pieces standing after 500 mixed taps: " + wrong + " misplaced, " + badStand + " goblins standing on one; " + S.log.length + " taps replayed " + (same ? "identical" : "DIFFERENT") + "; an older save without pieces still loads");
 })();
 
 console.log("\nile selftest: " + pass + " passed, " + fail + " failed");
