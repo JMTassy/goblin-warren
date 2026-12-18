@@ -1,0 +1,488 @@
+<!doctype html>
+<!--
+  LE GOBELIN QUI APPREND — a trial for the Goblin Warren: discover what an agent is, by hand.
+  authority=false · claim=NO_CLAIM · non-sovereign · TRIAL, not canon.
+
+  Why this file exists: on 2026-12-18 the witness named a want in their own words —
+  "un jeu qui me fait découvrir les agents intelligents" — and chose this seat to build
+  the first piece. One goblin you never steer. You put a mushroom down; it tries to fetch
+  it. It fails in ways you can read, and you give it one ability at a time: eyes, a
+  notebook, a map. A button shows what it BELIEVES, next to what is true.
+
+  The goblin follows ONE small rule, written by hand: "walk the shortest way through
+  everything I do not believe is water". It is not a real intelligence and no language
+  model is called. What changes is only what it knows. Never punish: a fall costs nothing,
+  the mushroom is never lost, there is no score and no end.
+
+  A SEPARATE file. It touches no other game and no frozen file. No engine, no network,
+  no borrowed art: every pixel is drawn by the code below, in the Warren's five colours.
+
+  The rules live between the APPREND-LOGIC markers: no DOM, no clock, no Math.random —
+  apprend-selftest.js extracts that zone and runs it under Node.
+-->
+<html lang="fr">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+<title>Le gobelin qui apprend</title>
+<style>
+  :root { --ink:#2B2118; --terra:#B5653B; --moss:#6A8245; --gold:#EBBC5C; --slate:#536C80; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; background: var(--ink); color: var(--gold);
+    font-family: "Courier New", ui-monospace, monospace; overflow: hidden; touch-action: none;
+    user-select: none; -webkit-user-select: none; }
+  #wrap { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 8px; }
+  #hint { font-size: 16px; line-height: 20px; height: 40px; max-width: 360px; color: #f3e6c8; text-align: center; display: flex; align-items: center; }
+  /* the board is sized by fit() to a WHOLE number of screen pixels per game pixel */
+  #stage { box-sizing: content-box; width: 176px; height: 220px; border: 4px solid var(--terra); }
+  #stage.head { border-color: var(--gold); }
+  canvas { width: 100%; height: 100%; display: block; image-rendering: pixelated; image-rendering: crisp-edges; background: var(--moss); }
+  #bar { display: flex; gap: 8px; }
+  #bar button { font-family: inherit; font-size: 14px; font-weight: bold; padding: 10px 8px; border: 3px solid var(--terra);
+    background: var(--ink); color: var(--gold); min-width: 96px; }
+  #bar button.on { border-color: var(--gold); background: var(--moss); color: #fff; }
+  #bar button.shut { opacity: .35; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="hint">Pose un champignon.</div>
+  <div id="stage"><canvas id="c" width="176" height="220"></canvas></div>
+  <div id="bar">
+    <button id="head">SA TÊTE</button>
+    <button id="pud" class="shut">FLAQUE</button>
+    <button id="forget">OUBLIE TOUT</button>
+  </div>
+</div>
+
+<script>
+/* ===== APPREND-LOGIC-BEGIN — pure rules: no DOM, no clock, no Math.random ===== */
+var W = 11, H = 11, HX = 5, HY = 9, HOME = HY * W + HX;
+var SPEED = 5;                              /* tiles a second */
+var DIRS = [[0, -1], [-1, 0], [1, 0], [0, 1]];
+var DIZZY_AT = 4, STEP_CAP = 150;           /* the same tile four times, or far too long: it is going round in circles */
+/* the meadow: a pond shaped like a cup, open toward the burrow. "~" is water */
+var MEADOW = [
+  "...........",
+  "...........",
+  "..~~~~~~~..",
+  "..~.....~..",
+  "..~.....~..",
+  "..~.....~..",
+  "..~.....~..",
+  "...........",
+  "...........",
+  "...........",
+  "..........."];
+var ABILITIES = ["eyes", "note", "map"];
+/* the seven things to find out about a small mind; each is found by watching, never by reading */
+var FINDS = ["plouf", "rond", "appris", "trace", "vieille", "surprise", "essais"];
+
+function inb(x, y) { return x >= 0 && x < W && y >= 0 && y < H; }
+function water(S, i) { return S.base[i] === 1 || S.puddle[i] === 1; }
+
+function makeGame() {
+  var S = { t: 0, base: [], puddle: [], B: [], visits: [], trail: [], path: [],
+            g: { x: HX, y: HY, dx: 0, dy: 0, p: 0, face: 1 }, mush: -1, carry: false, phase: "idle", w: 0,
+            own: { eyes: false, note: false, map: false }, on: { eyes: false, note: false, map: false },
+            found: {}, foundN: 0, attempts: 0, steps: 0, lastTrip: 0, delivered: 0, ploufs: 0, epPloufs: 0, replan: false, events: [] };
+  for (var y = 0; y < H; y++) for (var x = 0; x < W; x++) { S.base.push(MEADOW[y].charAt(x) === "~" ? 1 : 0); S.puddle.push(0); S.B.push(-1); S.visits.push(0); }
+  return S;
+}
+
+function find(S, k) {
+  if (S.found[k]) return;
+  S.found[k] = true; S.foundN += 1; S.events.push("found:" + k);
+  /* seeing it fail is what opens the next ability; the player still has to hand it over */
+  if (k === "plouf") unlock(S, "eyes"); else if (k === "rond") unlock(S, "note"); else if (k === "appris") unlock(S, "map");
+}
+function unlock(S, name) { if (!S.own[name]) { S.own[name] = true; S.events.push("unlock:" + name); } }
+
+/* THE PLAYER'S FOUR GESTURES */
+function setAbility(S, name, on) {
+  if (ABILITIES.indexOf(name) < 0) return false;
+  if (!S.own[name]) { S.events.push("locked"); return false; }
+  S.on[name] = !!on; S.events.push(on ? "on:" + name : "off:" + name);
+  return true;
+}
+function placeMushroom(S, x, y) {
+  if (!inb(x, y)) return false;
+  var i = y * W + x;
+  if (water(S, i) || i === HOME || S.carry) { S.events.push("no"); return false; }
+  if (S.mush < 0) S.epPloufs = 0;
+  S.mush = i; S.events.push("mush");
+  return true;
+}
+function togglePuddle(S, x, y) {
+  if (!inb(x, y)) return false;
+  var i = y * W + x, g = S.g;
+  if (!S.own.map) { S.events.push("locked"); return false; }
+  if (S.base[i] === 1 || i === HOME || i === S.mush || i === g.y * W + g.x || i === (g.y + g.dy) * W + g.x + g.dx) { S.events.push("no"); return false; }
+  S.puddle[i] = S.puddle[i] ? 0 : 1; S.events.push(S.puddle[i] ? "puddle" : "dry");
+  return true;
+}
+function forget(S) { for (var i = 0; i < W * H; i++) S.B[i] = -1; S.events.push("forget"); return true; }
+
+/* WHAT IT KNOWS. B is its belief about every tile: -1 no idea, 0 grass, 1 water.
+   No notebook: it forgets everything at every step. A map: what it has no idea about, it reads off the
+   map — and the map shows the meadow as it was, without your puddles. Eyes: the eight tiles around it are true. */
+function perceive(S) {
+  var i, dx, dy, x, y, real;
+  if (!S.on.note) for (i = 0; i < W * H; i++) S.B[i] = -1;
+  if (S.on.map) for (i = 0; i < W * H; i++) if (S.B[i] === -1) S.B[i] = S.base[i];
+  if (S.on.eyes) for (dy = -1; dy <= 1; dy++) for (dx = -1; dx <= 1; dx++) {
+    x = S.g.x + dx; y = S.g.y + dy; if (!inb(x, y)) continue;
+    i = y * W + x; real = water(S, i) ? 1 : 0;
+    if (S.B[i] === 0 && real === 1) find(S, "surprise");      /* it believed grass, it sees water: it changes its mind */
+    S.B[i] = real;
+  }
+}
+
+/* THE ONE RULE: the shortest way through everything it does not believe is water */
+function plan(S, from, to) {
+  var prev = [], q = [from], i, k, x, y, n, out;
+  for (i = 0; i < W * H; i++) prev.push(-2);
+  prev[from] = -1;
+  for (i = 0; i < q.length; i++) {
+    if (q[i] === to) break;
+    for (k = 0; k < 4; k++) {
+      x = q[i] % W + DIRS[k][0]; y = Math.floor(q[i] / W) + DIRS[k][1]; n = y * W + x;
+      if (inb(x, y) && prev[n] === -2 && S.B[n] !== 1) { prev[n] = q[i]; q.push(n); }
+    }
+  }
+  if (prev[to] === -2) return null;
+  out = [to]; while (prev[out[0]] >= 0) out.unshift(prev[out[0]]);
+  return out;
+}
+
+function startAttempt(S) {
+  var i;
+  S.attempts += 1; S.steps = 0; S.trail = []; S.path = []; S.replan = false; S.carry = false; S.phase = "go";
+  for (i = 0; i < W * H; i++) S.visits[i] = 0;
+  S.g.x = HX; S.g.y = HY; S.g.dx = 0; S.g.dy = 0; S.g.p = 0;
+  S.events.push("go");
+}
+function giveUp(S, why) { S.phase = "dizzy"; S.w = 1.3; S.g.dx = 0; S.g.dy = 0; S.g.p = 0; S.events.push(why); }
+
+/* standing on a tile: what next? returns true if it has a step to take */
+function decide(S) {
+  var g = S.g, at = g.y * W + g.x, target, path, next;
+  if (S.phase === "go" && at === S.mush) { S.carry = true; S.phase = "back"; S.replan = false; S.events.push("pick"); for (next = 0; next < W * H; next++) S.visits[next] = 0; }
+  if (S.phase === "back" && at === HOME) {
+    S.events.push("deliver"); S.delivered += 1; S.lastTrip = S.steps;
+    if (S.on.note) find(S, "appris");
+    if (S.on.map) find(S, "trace");
+    if (S.on.note && !S.on.eyes && !S.on.map && S.epPloufs > 0) find(S, "essais");
+    S.mush = -1; S.carry = false; S.phase = "idle"; S.path = []; S.epPloufs = 0;
+    return false;
+  }
+  perceive(S);
+  if (S.phase === "back" && !S.replan && S.trail.length) {       /* going home: back along its own steps, unless it sees water there */
+    next = S.trail[S.trail.length - 1];
+    if (S.B[next] === 1) S.replan = true;
+    else { S.trail.pop(); S.path = [at].concat(S.trail.slice().reverse()); S.path.splice(1, 0, next); S.path = dedupe(S.path); g.dx = next % W - g.x; g.dy = Math.floor(next / W) - g.y; return true; }
+  }
+  target = S.phase === "go" ? S.mush : HOME;
+  path = plan(S, at, target);
+  if (!path || path.length < 2) { giveUp(S, "stuck"); return false; }
+  S.path = path; next = path[1];
+  g.dx = next % W - g.x; g.dy = Math.floor(next / W) - g.y;
+  return true;
+}
+function dedupe(a) { var o = [], i; for (i = 0; i < a.length; i++) if (o.indexOf(a[i]) < 0) o.push(a[i]); return o; }
+
+/* it has just stepped onto a tile: returns true if it may keep walking */
+function arrive(S, from) {
+  var g = S.g, i = g.y * W + g.x, k;
+  S.steps += 1;
+  if (water(S, i)) {
+    S.ploufs += 1; S.epPloufs += 1; S.events.push("plouf");
+    if (S.on.note) S.B[i] = 1;                                   /* with a notebook, a fall is a lesson */
+    find(S, "plouf");
+    if (S.on.map && !S.on.eyes && S.puddle[i]) find(S, "vieille");
+    S.carry = false; S.phase = "splash"; S.w = 0.9;
+    return false;
+  }
+  if (S.phase === "go") { k = S.trail.indexOf(i); if (k >= 0) S.trail.length = k; else S.trail.push(from); }
+  S.visits[i] += 1;
+  if (S.visits[i] >= DIZZY_AT || S.steps > STEP_CAP) { find(S, "rond"); giveUp(S, "rond"); return false; }
+  return true;
+}
+
+function tick(S, dt) {
+  var g = S.g, dist, need, from;
+  S.t += dt;
+  if (S.phase === "idle") { if (S.mush >= 0) startAttempt(S); else return; }
+  if (S.phase === "splash" || S.phase === "dizzy" || S.phase === "wait") {
+    S.w -= dt; if (S.w > 0) return;
+    if (S.phase === "wait") { S.phase = "idle"; return; }
+    g.x = HX; g.y = HY; g.dx = 0; g.dy = 0; g.p = 0; S.carry = false; S.path = [];
+    S.phase = "wait"; S.w = 0.5; S.events.push("home");            /* back in the burrow, dry, to try again */
+    return;
+  }
+  dist = SPEED * dt;
+  while (dist > 0) {
+    if (!g.dx && !g.dy) { if (!decide(S)) break; }
+    if (g.dx) g.face = g.dx;
+    need = 1 - g.p;
+    if (dist < need) { g.p += dist; break; }
+    dist -= need; from = g.y * W + g.x; g.x += g.dx; g.y += g.dy; g.p = 0; g.dx = 0; g.dy = 0;
+    if (!arrive(S, from)) break;
+  }
+}
+/* ===== APPREND-LOGIC-END ===== */
+
+/* ---------------- everything below is the screen: drawing, fingers, sound ---------------- */
+(function () {
+  var INK = "#2B2118", TERRA = "#B5653B", MOSS = "#6A8245", GOLD = "#EBBC5C", SLATE = "#536C80", CREAM = "#f3e6c8";
+  var MOSS_D = "#58703a", MOSS_L = "#7f9c56", TERRA_D = "#8f4c2a", SEA_L = "#6d879b", SEA_D = "#48607a", SAND = "#dcc188", STONE_D = "#5d6b75";
+  var T = 16, BW = W * T, BH = H * T;
+  var cv = document.getElementById("c"), cx = cv.getContext("2d"), hint = document.getElementById("hint"), stage = document.getElementById("stage");
+  var bHead = document.getElementById("head"), bPud = document.getElementById("pud"), bForget = document.getElementById("forget");
+  var S = makeGame(), last = 0, acc = 0, STEP = 1 / 60, clock = 0, parts = [], ground = null;
+  var headView = false, pudMode = false, fresh = {}, flash = {}, placed = false, saidAt = -9;
+  var NAME = { eyes: "des yeux", note: "un carnet", map: "une carte" };
+  var GIVE = { eyes: "Donne-lui des yeux !", note: "Donne-lui un carnet !", map: "Donne-lui une carte !" };
+  var TXT = {
+    plouf: "Plouf ! Il ne voit rien.",
+    rond: "Il tourne en rond : il oublie tout.",
+    appris: "Il s'en souvient ! Il ira plus vite.",
+    trace: "Avec la carte, il prévoit son chemin.",
+    vieille: "Sa carte est vieille : ta flaque n'y est pas !",
+    surprise: "Il a vu la flaque : il change d'avis.",
+    essais: "À force de tomber, il a trouvé tout seul !"
+  };
+  function slotX(k) { return 24 + k * 56; }
+  function starX(k) { return 10 + k * 23; }
+
+  function px(x, y, w, h, c) { cx.fillStyle = c; cx.fillRect(Math.round(x), Math.round(y), w, h); }
+  function say(t) { hint.textContent = t; saidAt = clock; }
+  function h2(x, y) { var h = Math.imul(x * 374761393 + y * 668265263 + 7, 1274126177); h ^= h >>> 15; return ((h >>> 0) % 1000) / 1000; }
+
+  var ac = null;
+  function beep(f, dur, type, vol, when) {
+    try {
+      ac = ac || new (window.AudioContext || window.webkitAudioContext)();
+      var o = ac.createOscillator(), g = ac.createGain(), t0 = ac.currentTime + (when || 0);
+      o.type = type || "square"; o.frequency.value = f; g.gain.setValueAtTime(vol || 0.05, t0);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+      o.connect(g); g.connect(ac.destination); o.start(t0); o.stop(t0 + dur);
+    } catch (e) {}
+  }
+
+  /* ---- the meadow is painted once ---- */
+  function paintGround() {
+    ground = document.createElement("canvas"); ground.width = BW; ground.height = BH;
+    var keep = cx, x, y, X, Y, r; cx = ground.getContext("2d");
+    px(0, 0, BW, BH, MOSS);
+    for (y = 0; y < H; y++) for (x = 0; x < W; x++) {
+      X = x * T; Y = y * T; r = h2(x, y);
+      if (S.base[y * W + x]) { px(X, Y, T, T, SLATE); continue; }
+      if (r < 0.5) { px(X + 3 + Math.floor(r * 18), Y + 5 + Math.floor(h2(y, x) * 7), 1, 2, MOSS_D); px(X + 4 + Math.floor(r * 18), Y + 6 + Math.floor(h2(y, x) * 7), 1, 1, MOSS_D); }
+      if (r > 0.75) px(X + 5 + Math.floor(h2(x + 3, y) * 7), Y + 6 + Math.floor(h2(x, y + 3) * 6), 2, 1, MOSS_L);
+      if (r > 0.94) { px(X + 9, Y + 8, 1, 1, CREAM); px(X + 6, Y + 10, 1, 1, GOLD); }
+    }
+    /* a sand rim where the pond meets the grass */
+    for (y = 0; y < H; y++) for (x = 0; x < W; x++) if (S.base[y * W + x]) {
+      X = x * T; Y = y * T;
+      if (!inb(x, y - 1) || !S.base[(y - 1) * W + x]) px(X, Y, T, 2, SAND);
+      if (!inb(x, y + 1) || !S.base[(y + 1) * W + x]) px(X, Y + 14, T, 2, SAND);
+      if (!inb(x - 1, y) || !S.base[y * W + x - 1]) px(X, Y, 2, T, SAND);
+      if (!inb(x + 1, y) || !S.base[y * W + x + 1]) px(X + 14, Y, 2, T, SAND);
+    }
+    cx = keep;
+  }
+  function ripple(X, Y, x, y) {
+    var r = h2(x + 11, y + 17), sl = Math.floor(clock * 1.5 + r * 8) % 8;
+    if (r < 0.7) px(X + 3 + sl, Y + 4 + Math.floor(r * 10), 4, 1, SEA_L);
+  }
+  function drawPuddle(X, Y) {
+    px(X + 2, Y + 3, 12, 10, SLATE); px(X + 1, Y + 5, 14, 6, SLATE); px(X + 3, Y + 2, 10, 1, SEA_D); px(X + 3, Y + 13, 10, 1, SEA_D);
+    px(X + 4 + (Math.floor(clock * 2) % 4), Y + 6, 4, 1, SEA_L);
+  }
+  function drawHome(X, Y) {
+    px(X + 4, Y + 9, 8, 6, "#d9c9a0"); px(X + 4, Y + 15, 8, 1, "#b9a57c"); px(X + 7, Y + 11, 2, 4, INK);
+    px(X + 6, Y + 3, 4, 1, GOLD); px(X + 5, Y + 4, 6, 1, GOLD); px(X + 4, Y + 5, 8, 1, "#d8a84e"); px(X + 3, Y + 6, 10, 2, "#d8a84e"); px(X + 2, Y + 8, 12, 1, "#b98b3c");
+    px(X + 7, Y + 2, 2, 1, TERRA);
+  }
+  function drawMush(X, Y, ghost) {
+    if (ghost) { cx.globalAlpha = 0.25 + 0.35 * (Math.floor(clock * 3) % 2); }
+    px(X + 4, Y + 5, 8, 4, CREAM); px(X + 5, Y + 4, 6, 1, CREAM); px(X + 6, Y + 3, 4, 1, CREAM);
+    px(X + 5, Y + 6, 2, 1, TERRA); px(X + 9, Y + 5, 2, 2, TERRA); px(X + 7, Y + 4, 1, 1, TERRA);
+    px(X + 7, Y + 9, 2, 4, "#e3d6b6");
+    cx.globalAlpha = 1;
+  }
+  function drawGoblin(gx, gy, moving, face) {
+    var step = moving && Math.floor(clock * 10) % 2, f = face < 0 ? -1 : 1;
+    px(gx + 1, gy + 9, 6, 1, "rgba(43,33,24,.35)");
+    px(gx, gy + 2, 2, 2, MOSS_D); px(gx + 6, gy + 2, 2, 2, MOSS_D);
+    px(gx + 2, gy, 4, 5, "#7fa04e"); px(gx + 2, gy, 4, 1, "#9bbb68");
+    if (S.on.eyes) { px(gx + (f > 0 ? 3 : 2), gy + 2, 1, 1, "#fff"); px(gx + (f > 0 ? 5 : 4), gy + 2, 1, 1, "#fff"); }
+    else px(gx + 2, gy + 2, 4, 1, INK);                         /* no eyes yet: a blindfold */
+    px(gx + 2, gy + 5, 4, 3, TERRA);
+    px(gx + 2 + (step ? 1 : 0), gy + 8, 1, 1, CREAM); px(gx + 5 - (step ? 1 : 0), gy + 8, 1, 1, CREAM);
+  }
+  function spark(x, y, n, col, up) { for (var i = 0; i < n; i++) parts.push({ x: x, y: y, vx: (Math.random() - 0.5) * 60, vy: -Math.random() * (up || 45) - 5, life: 0.35 + Math.random() * 0.4, c: col }); }
+
+  function iconEye(X, Y) { px(X + 2, Y + 5, 12, 6, CREAM); px(X + 4, Y + 4, 8, 1, CREAM); px(X + 4, Y + 11, 8, 1, CREAM); px(X + 6, Y + 6, 4, 4, INK); px(X + 7, Y + 7, 1, 1, "#fff"); }
+  function iconNote(X, Y) { px(X + 3, Y + 2, 10, 12, CREAM); px(X + 3, Y + 2, 2, 12, TERRA); px(X + 6, Y + 5, 6, 1, STONE_D); px(X + 6, Y + 8, 6, 1, STONE_D); px(X + 6, Y + 11, 4, 1, STONE_D); }
+  function iconMap(X, Y) { px(X + 2, Y + 3, 12, 10, SAND); px(X + 7, Y + 3, 1, 10, "#c4a66c"); px(X + 4, Y + 10, 1, 1, TERRA_D); px(X + 5, Y + 8, 1, 1, TERRA_D); px(X + 8, Y + 7, 1, 1, TERRA_D); px(X + 10, Y + 6, 1, 1, TERRA_D); px(X + 10, Y + 4, 2, 2, TERRA); }
+
+  function draw() {
+    if (!ground) paintGround();
+    var x, y, i, k, X, Y, g = S.g, gx = (g.x + g.dx * g.p) * T + 4, gy = (g.y + g.dy * g.p) * T + 3;
+    if (!headView) {
+      cx.drawImage(ground, 0, 0);
+      for (i = 0; i < W * H; i++) { X = (i % W) * T; Y = Math.floor(i / W) * T; if (S.base[i]) ripple(X, Y, i % W, Math.floor(i / W)); else if (S.puddle[i]) drawPuddle(X, Y); }
+    } else {
+      /* INSIDE ITS HEAD: only what it believes. Dark = no idea. */
+      px(0, 0, BW, BH, "#1d1610");
+      for (i = 0; i < W * H; i++) {
+        x = i % W; y = Math.floor(i / W); X = x * T; Y = y * T;
+        if (S.B[i] === 0) { px(X, Y, T, T, MOSS_D); px(X + 7, Y + 7, 1, 2, "#4c6233"); }
+        else if (S.B[i] === 1) { px(X, Y, T, T, SEA_D); px(X + 4, Y + 7, 5, 1, SLATE); }
+        else px(X + 7, Y + 7, 2, 2, "#3a2d22");
+      }
+      if (S.on.eyes && (S.phase === "go" || S.phase === "back")) {    /* what its eyes show right now, true and bright */
+        cx.save(); cx.beginPath(); cx.rect((g.x - 1) * T, (g.y - 1) * T, 3 * T, 3 * T); cx.clip();
+        cx.drawImage(ground, 0, 0);
+        for (i = 0; i < W * H; i++) if (S.puddle[i]) drawPuddle((i % W) * T, Math.floor(i / W) * T);
+        cx.restore();
+        cx.strokeStyle = GOLD; cx.lineWidth = 1; cx.strokeRect((g.x - 1) * T + 0.5, (g.y - 1) * T + 0.5, 3 * T - 1, 3 * T - 1);
+      }
+      for (k = 1; k < S.path.length; k++) { i = S.path[k]; if (Math.floor(clock * 4 + k) % 3) px((i % W) * T + 7, Math.floor(i / W) * T + 7, 2, 2, GOLD); }   /* its plan */
+    }
+    drawHome(HX * T, HY * T);
+    if (!placed) drawMush(5 * T, 0, true);
+    if (S.mush >= 0 && !S.carry) {
+      X = (S.mush % W) * T; Y = Math.floor(S.mush / W) * T;
+      if (headView) { cx.strokeStyle = "rgba(235,188,92,.6)"; cx.strokeRect(X + 1.5, Y + 1.5, 13, 13); }   /* it always smells the mushroom */
+      drawMush(X, Y, false);
+    }
+    if (S.phase === "splash") {
+      X = g.x * T; Y = g.y * T; k = 1 - S.w / 0.9;
+      cx.strokeStyle = "#cfe0ea"; cx.lineWidth = 1; cx.strokeRect(X + 8 - k * 7 - 0.5, Y + 8 - k * 4 - 0.5, k * 14 + 1, k * 8 + 1);
+      px(X + 6, Y + 4 - Math.round(k * 4), 4, 4, "#7fa04e");
+    } else if (S.phase !== "wait" || true) {
+      if (S.phase !== "idle" || true) drawGoblin(gx, gy, g.dx || g.dy, g.face);
+      if (S.carry) drawMush(gx - 4, gy - 12, false);
+      if (S.phase === "dizzy") {
+        for (k = 0; k < 3; k++) px(gx + 3 + Math.round(Math.cos(clock * 7 + k * 2.1) * 6), gy - 4 + Math.round(Math.sin(clock * 7 + k * 2.1) * 2), 2, 2, GOLD);
+        px(gx + 3, gy - 12, 3, 1, CREAM); px(gx + 5, gy - 11, 1, 2, CREAM); px(gx + 4, gy - 9, 1, 1, CREAM); px(gx + 4, gy - 7, 1, 1, CREAM);   /* a "?" */
+      }
+    }
+    for (k = parts.length - 1; k >= 0; k--) px(parts[k].x, parts[k].y, 2, 2, parts[k].c);
+
+    /* its three abilities: tap one to give it or take it back */
+    px(0, BH, BW, 44, INK); px(0, BH, BW, 1, TERRA);
+    for (k = 0; k < 3; k++) {
+      var a = ABILITIES[k]; X = slotX(k); Y = BH + 5;
+      if (!S.own[a]) { px(X, Y, 16, 16, "#3a2d22"); px(X + 4, Y + 8, 8, 6, "#5a4a3a"); px(X + 5, Y + 4, 6, 1, "#5a4a3a"); px(X + 5, Y + 5, 1, 3, "#5a4a3a"); px(X + 10, Y + 5, 1, 3, "#5a4a3a"); px(X + 7, Y + 10, 2, 2, "#3a2d22"); continue; }
+      var blink = fresh[a] && Math.floor(clock * 5) % 2;
+      px(X - 3, Y - 3, 22, 22, blink ? "#fff" : S.on[a] ? GOLD : TERRA_D);
+      px(X, Y, 16, 16, S.on[a] ? MOSS : "#3a2d22");
+      if (k === 0) iconEye(X, Y); else if (k === 1) iconNote(X, Y); else iconMap(X, Y);
+      if (!S.on[a]) px(X, Y, 16, 16, "rgba(43,33,24,.6)");
+    }
+    /* seven stars: what you have found out */
+    for (k = 0; k < FINDS.length; k++) {
+      X = starX(k); Y = BH + 29;
+      if (S.found[FINDS[k]]) {
+        var c = flash[FINDS[k]] && clock - flash[FINDS[k]] < 1.4 && Math.floor(clock * 10) % 2 ? "#fff" : GOLD;
+        px(X + 5, Y + 1, 2, 10, c); px(X + 1, Y + 5, 10, 2, c); px(X + 3, Y + 3, 6, 6, c); px(X + 5, Y + 5, 2, 2, "#fff3c4");
+      } else { px(X + 2, Y + 2, 8, 8, "#3a2d22"); px(X + 5, Y + 5, 2, 2, "#5a4a3a"); }
+    }
+  }
+
+  /* after a delivery: one small push toward the next thing to try */
+  function nudge() {
+    var f = S.found;
+    if (!f.plouf) return "Trop facile ! Pose-le derrière l'eau.";
+    if (!f.rond && !f.appris) return "Pose-le tout en haut, derrière l'eau.";
+    if (!f.trace) return S.own.map ? "" : "";
+    if (!f.vieille) return "Éteins ses yeux, puis verse une flaque devant lui.";
+    if (!f.surprise) return "Rallume ses yeux, et recommence.";
+    if (!f.essais) return "Oublie tout. Puis : juste le carnet, rien d'autre.";
+    return "Tu as tout trouvé. Joue avec lui !";
+  }
+
+  function onEvents() {
+    var said = false, i, e, k, g = S.g, X = g.x * T + 8, Y = g.y * T + 8;
+    for (i = 0; i < S.events.length; i++) {
+      e = S.events[i];
+      if (e === "plouf") { beep(180, 0.12, "sine", 0.07); beep(120, 0.2, "sine", 0.06, 0.08); spark(X, Y, 12, "#cfe0ea", 55); if (S.found.plouf && !said && S.own.eyes && !S.on.eyes && fresh.eyes) { say(GIVE.eyes); said = true; } }
+      else if (e === "rond") { beep(300, 0.08, "square", 0.04); beep(260, 0.08, "square", 0.04, 0.1); beep(300, 0.08, "square", 0.04, 0.2); if (fresh.note && !said) { say(GIVE.note); said = true; } }
+      else if (e === "stuck") { beep(200, 0.15, "square", 0.04); say("Il ne voit aucun chemin."); said = true; }
+      else if (e === "pick") beep(660, 0.06, "triangle", 0.05);
+      else if (e === "deliver") { beep(523, 0.08, "triangle", 0.06); beep(784, 0.14, "triangle", 0.06, 0.08); spark(HX * T + 8, HY * T + 4, 10, GOLD, 50); }
+      else if (e.indexOf("found:") === 0) {
+        k = e.slice(6); flash[k] = clock; say(TXT[k]); said = true;
+        beep(660, 0.09, "triangle", 0.06, 0.2); beep(880, 0.09, "triangle", 0.06, 0.29); beep(1320, 0.18, "triangle", 0.06, 0.38);
+        spark(starX(FINDS.indexOf(k)) + 6, BH + 34, 12, GOLD, 50);
+      }
+      else if (e.indexOf("unlock:") === 0) { k = e.slice(7); fresh[k] = true; if (k === "map") bPud.className = pudMode ? "on" : ""; }
+    }
+    for (i = 0; i < S.events.length; i++) if (S.events[i] === "deliver" && !said) { k = nudge(); if (k) say(k); }
+    for (i = 0; i < S.events.length; i++) if (S.events[i].indexOf("unlock:") === 0) {       /* the new ability is offered, not imposed */
+      k = S.events[i].slice(7); (function (k, base) { setTimeout(function () { if (fresh[k]) say(base + " " + GIVE[k]); }, 1500); })(k, hint.textContent.split(" Donne")[0]);
+    }
+    S.events.length = 0;
+  }
+
+  function frame(now) {
+    requestAnimationFrame(frame);
+    if (!last) last = now;
+    var dt = Math.min(0.1, (now - last) / 1000); last = now; clock += dt; acc += dt;
+    while (acc >= STEP) { tick(S, STEP); acc -= STEP; onEvents(); }
+    for (var j = parts.length - 1; j >= 0; j--) { var p = parts[j]; p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 140 * dt; p.life -= dt; if (p.life <= 0) parts.splice(j, 1); }
+    draw();
+  }
+
+  /* ---- fingers ---- */
+  function tapAbility(k) {
+    var a = ABILITIES[k];
+    if (!S.own[a]) { say("Pas encore. Regarde-le d'abord rater."); beep(140, 0.06, "square", 0.03); return; }
+    setAbility(S, a, !S.on[a]); fresh[a] = false;
+    beep(S.on[a] ? 620 : 300, 0.07, "triangle", 0.05);
+    say((a === "eyes" ? "Ses yeux : " : a === "note" ? "Son carnet : " : "Sa carte : ") + (S.on[a] ? "oui." : "non."));
+    onEvents();
+  }
+  cv.addEventListener("pointerdown", function (e) {
+    e.preventDefault();
+    var r = cv.getBoundingClientRect(), gx = (e.clientX - r.left) * 176 / r.width, gy = (e.clientY - r.top) * 220 / r.height, k, x, y;
+    if (gy >= BH + 26) { k = Math.floor((gx - starX(0) + 5) / 23); if (k >= 0 && k < FINDS.length && S.found[FINDS[k]]) say(TXT[FINDS[k]]); return; }
+    if (gy >= BH) { k = Math.floor((gx - slotX(0) + 20) / 56); if (k >= 0 && k < 3) tapAbility(k); return; }
+    x = Math.floor(gx / T); y = Math.floor(gy / T);
+    if (pudMode) {
+      if (togglePuddle(S, x, y)) { beep(240, 0.07, "sine", 0.05); spark(x * T + 8, y * T + 8, 6, "#cfe0ea", 30); } else beep(140, 0.06, "square", 0.03);
+    } else if (placeMushroom(S, x, y)) {
+      placed = true; beep(440, 0.06, "triangle", 0.05); spark(x * T + 8, y * T + 8, 6, CREAM, 30);
+      if (clock - saidAt > 2.5) say("");
+    } else { beep(140, 0.06, "square", 0.03); if (S.carry) say("Attends qu'il rentre."); }
+    onEvents();
+  });
+  function setHead(v) { headView = v; bHead.className = v ? "on" : ""; stage.className = v ? "head" : ""; if (v) say(S.on.eyes || S.on.note || S.on.map ? "Voilà ce qu'il croit." : "Dans sa tête : rien. Il sent juste le champignon."); }
+  bHead.addEventListener("click", function () { setHead(!headView); beep(headView ? 700 : 400, 0.06, "triangle", 0.04); });
+  bPud.addEventListener("click", function () {
+    if (!S.own.map) { say("Pas encore."); beep(140, 0.06, "square", 0.03); return; }
+    pudMode = !pudMode; bPud.className = pudMode ? "on" : ""; say(pudMode ? "Touche l'herbe : une flaque." : "Touche l'herbe : un champignon.");
+  });
+  bForget.addEventListener("click", function () { forget(S); say("Il a tout oublié."); beep(330, 0.1, "sine", 0.05); beep(220, 0.16, "sine", 0.05, 0.1); onEvents(); });
+
+  /* PIXEL-PERFECT: one game pixel is the biggest whole number of real screen pixels that fits */
+  function fit() {
+    var dpr = window.devicePixelRatio || 1;
+    var k = Math.max(1, Math.floor(Math.min((window.innerWidth - 24) * dpr / 176, (window.innerHeight - 140) * dpr / 220)));
+    stage.style.width = (176 * k / dpr) + "px"; stage.style.height = (220 * k / dpr) + "px";
+    return k;
+  }
+  window.addEventListener("resize", fit); fit();
+
+  window.APPREND_DEBUG = { fit: fit, state: function () { return S; }, head: setHead,
+    place: function (x, y) { var r = placeMushroom(S, x, y); if (r) placed = true; return r; },
+    ability: function (a, on) { fresh[a] = false; return setAbility(S, a, on); }, puddle: function (x, y) { return togglePuddle(S, x, y); } };
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
